@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import secrets
+from contextlib import contextmanager
 from datetime import timedelta
 
 from pymongo import ReplaceOne, UpdateOne
@@ -55,6 +56,15 @@ def release_lock(db, token: str) -> None:
     db.locks.delete_one({"_id": LOCK_ID, "token": token})
 
 
+@contextmanager
+def write_lock(db):
+    token = acquire_lock(db, now_utc())
+    try:
+        yield
+    finally:
+        release_lock(db, token)
+
+
 # --------------------------------------------------------------------------- #
 # Save
 # --------------------------------------------------------------------------- #
@@ -64,7 +74,7 @@ def _duplicate_response(stats_doc: dict) -> dict:
             "warnings": ["This run was already saved earlier, so nothing was written again."]}
 
 
-def save_run(db, run: RunIn) -> dict:
+def save_run(db, run: RunIn, *, analysis_id: str | None = None) -> dict:
     now = now_utc()
     run_at = as_utc(run.run_at) or now
     jkey = job_key(run.job_id)
@@ -77,6 +87,8 @@ def save_run(db, run: RunIn) -> dict:
 
     token = acquire_lock(db, now)
     try:
+        if analysis_id is not None and not db.analyses.find_one({"_id": analysis_id}, {"_id": 1}):
+            raise LookupError("Analysis not found.")
         existing = db.job_stats.find_one({"_id": run.run_id})  # saved while we waited?
         if existing:
             return _duplicate_response(existing)

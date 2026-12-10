@@ -38,6 +38,26 @@ def edit_student(db, sid: str, changes: dict, user: dict) -> dict:
     return _with_lock(db, lambda: _edit(db, sid, changes, user))
 
 
+def delete_student(db, sid: str) -> dict:
+    def delete():
+        student = db.students.find_one({"_id": sid}, {"merged_from": 1})
+        legacy = db.interview_students.find_one({"_id": sid}, {"_id": 1})
+        if student is None and legacy is None:
+            raise LookupError("Student not found.")
+        ids = {"$in": [sid, *(student or {}).get("merged_from", [])]}
+        return {
+            "student_id": sid,
+            "applications_deleted": db.applications.delete_many({"student_id": ids}).deleted_count,
+            "interview_applications_deleted": db.interview_applications.delete_many({"student_id": ids}).deleted_count,
+            "edits_deleted": db.student_edits.delete_many({"student_id": ids}).deleted_count,
+            "merges_deleted": db.student_merges.delete_many({"$or": [{"_id": ids}, {"merged_into": ids}]}).deleted_count,
+            "legacy_profiles_deleted": db.interview_students.delete_many({"_id": ids}).deleted_count,
+            "student_deleted": db.students.delete_one({"_id": sid}).deleted_count,
+        }
+
+    return _with_lock(db, delete)
+
+
 def _edit(db, sid: str, changes: dict, user: dict) -> dict:
     s = db.students.find_one({"_id": sid})
     if not s:

@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 
 from .normalize import STAGES, job_key, norm_email, norm_mobile, norm_user_id, now_utc
+from .service import write_lock
 
 BUCKETS = ("A", "B", "C", "D")
 
@@ -76,16 +77,26 @@ def update_job(db, job_id: str, company: str | None, role: str | None) -> dict |
 
 
 def delete_job(db, job_id: str) -> dict | None:
-    """Remove a job, its stats history and its applications. Students are kept."""
+    """Delete dependents first so a failed cascade can be retried against the same job."""
     jkey = job_key(job_id)
-    if not db.jobs.find_one({"_id": jkey}):
-        return None
-    return {
-        "job_id": job_id,
-        "runs_deleted": db.job_stats.delete_many({"job_key": jkey}).deleted_count,
-        "applications_deleted": db.applications.delete_many({"job_key": jkey}).deleted_count,
-        "job_deleted": db.jobs.delete_one({"_id": jkey}).deleted_count,
-    }
+    tracker_match = {"job_id": jkey}
+    with write_lock(db):
+        if not (
+            db.jobs.find_one({"_id": jkey}, {"_id": 1})
+            or db.interview_drives.find_one({"_id": jkey}, {"_id": 1})
+            or db.interview_applications.find_one(tracker_match, {"_id": 1})
+        ):
+            return None
+        run_ids = db.job_stats.distinct("_id", {"job_key": jkey})
+        return {
+            "job_id": job_id,
+            "saved_analyses_deleted": db.analyses.delete_many({"_id": {"$in": run_ids}}).deleted_count,
+            "runs_deleted": db.job_stats.delete_many({"job_key": jkey}).deleted_count,
+            "applications_deleted": db.applications.delete_many({"job_key": jkey}).deleted_count,
+            "interview_applications_deleted": db.interview_applications.delete_many(tracker_match).deleted_count,
+            "drive_deleted": db.interview_drives.delete_one({"_id": jkey}).deleted_count,
+            "job_deleted": db.jobs.delete_one({"_id": jkey}).deleted_count,
+        }
 
 
 # ---- candidates of a job -------------------------------------------------- #

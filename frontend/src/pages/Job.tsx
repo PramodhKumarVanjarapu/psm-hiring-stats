@@ -3,10 +3,12 @@ import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { api, download } from "../api";
 import { useAuth } from "../auth";
+import { DeleteRecordDialog } from "../components/DeleteRecord";
 import { FunnelStrip } from "../components/FunnelStrip";
 import { BucketFunnelTable, PriorityTables, StageSummaryTable, countsOf, missingOf } from "../components/StageViews";
 import { Button, CategoryTag, Dialog, Empty, ErrorNote, Field, Input, LabelChip, Loading, Note, PageHeader, Pager, Section, Select, Table, Tabs, Td, Th } from "../components/ui";
 import { date, num } from "../format";
+import { TRACKER_PATH } from "../interviews/types";
 import { STAGES, STAGE_LABELS, type Candidate, type Job, type Paged, type RunStats, type Stage } from "../types";
 
 const LIMIT = 100;
@@ -114,30 +116,10 @@ function EditDetails({ job, onClose }: { job: Job; onClose: () => void }) {
   );
 }
 
-function DeleteJob({ job, onClose }: { job: Job; onClose: () => void }) {
-  const nav = useNavigate();
-  const qc = useQueryClient();
-  const [typed, setTyped] = useState("");
-  const m = useMutation({
-    mutationFn: () => api(`/api/v1/jobs/${encodeURIComponent(job.job_id)}`, { method: "DELETE", query: { confirm: true } }),
-    onSuccess: () => { qc.invalidateQueries(); nav("/jobs"); },
-  });
-  return (
-    <div className="space-y-4">
-      <p className="text-sm">This removes the job, its {num(job.run_count)} saved run(s) and its student list. Students stay in the database.</p>
-      <Field label={`Type ${job.job_id} to confirm`}><Input value={typed} onChange={(e) => setTyped(e.target.value)} /></Field>
-      {m.error && <ErrorNote error={m.error} />}
-      <div className="flex justify-end gap-2">
-        <Button onClick={onClose}>Cancel</Button>
-        <Button variant="danger" disabled={typed.trim() !== job.job_id || m.isPending} onClick={() => m.mutate()}>Delete job</Button>
-      </div>
-    </div>
-  );
-}
-
 export function JobPage() {
   const { jobId = "" } = useParams();
   const { can } = useAuth();
+  const navigate = useNavigate();
   const [tab, setTab] = useState<"candidates" | "summary" | "priority" | "buckets" | "history">("candidates");
   const [dialog, setDialog] = useState<"" | "edit" | "delete">("");
   const q = useQuery({ queryKey: ["job", jobId], queryFn: () => api<Job>(`/api/v1/jobs/${encodeURIComponent(jobId)}`) });
@@ -156,6 +138,8 @@ export function JobPage() {
           {st && <span className="ml-2 text-faint">Last run {date(st.run_at, true)}</span>}
         </>}
         actions={<>
+          <Link to={TRACKER_PATH + "/drives/" + encodeURIComponent(job.job_key)}
+            className="inline-flex items-center rounded-md border border-line bg-surface px-3.5 py-2 text-sm font-medium hover:bg-sunken">Interview tracker</Link>
           {job.sheet_url && <a href={job.sheet_url} target="_blank" rel="noreferrer"><Button>Open sheet</Button></a>}
           {can("editor") && <Button onClick={() => setDialog("edit")}>Edit details</Button>}
           {can("admin") && <Button variant="ghost" className="text-bad" onClick={() => setDialog("delete")}>Delete</Button>}
@@ -175,7 +159,12 @@ export function JobPage() {
       {tab === "history" && <History jobId={job.job_id} />}
 
       <Dialog open={dialog === "edit"} onClose={() => setDialog("")} title="Edit job details"><EditDetails job={job} onClose={() => setDialog("")} /></Dialog>
-      <Dialog open={dialog === "delete"} onClose={() => setDialog("")} title={`Delete ${job.job_id}?`}><DeleteJob job={job} onClose={() => setDialog("")} /></Dialog>
+      {dialog === "delete" && (
+        <DeleteRecordDialog title={`Delete ${job.job_id}?`} label="Delete job" confirmation={job.job_id}
+          path={"/api/v1/jobs/" + encodeURIComponent(job.job_id)}
+          description="This deletes the job and its saved runs, candidate list, interviews, and outcomes."
+          onClose={() => setDialog("")} onDeleted={() => navigate("/jobs")} />
+      )}
     </>
   );
 }

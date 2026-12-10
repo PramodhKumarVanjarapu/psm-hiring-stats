@@ -5,7 +5,7 @@ from pydantic import BaseModel
 
 from .. import queries
 from .. import students as st
-from ..auth import editor, viewer
+from ..auth import admin, editor, viewer
 from ..db import get_db
 from ..service import SaveBusy
 
@@ -70,6 +70,18 @@ def edit(sid: str, body: StudentPatch, user=Depends(editor)):
     out = detail(sid)
     out["edit_result"] = result
     return out
+
+
+@router.delete("/{sid}", dependencies=[Depends(admin)])
+def remove_student(sid: str, confirm: bool = False):
+    if not confirm:
+        raise HTTPException(400, "Add ?confirm=true to delete this student, their job applications and interviews.")
+    try:
+        return st.delete_student(get_db(), sid)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except SaveBusy as exc:
+        raise HTTPException(409, str(exc)) from exc
 
 
 @router.post("/merge")

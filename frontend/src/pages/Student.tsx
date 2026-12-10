@@ -1,8 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams } from "react-router-dom";
 import { api } from "../api";
 import { useAuth } from "../auth";
+import { DeleteRecordDialog } from "../components/DeleteRecord";
 import { Button, Dialog, ErrorNote, Field, Input, LabelChip, Loading, Note, PageHeader, Section, Select, StageDot, Table, Td } from "../components/ui";
 import { date } from "../format";
 import { STAGES, type Category, type Student, type StudentEdit } from "../types";
@@ -163,7 +164,8 @@ function describe(e: StudentEdit) {
 export function StudentPage() {
   const { id = "" } = useParams();
   const { can } = useAuth();
-  const [dialog, setDialog] = useState<"" | "edit" | "merge">("");
+  const navigate = useNavigate();
+  const [dialog, setDialog] = useState<"" | "edit" | "merge" | "delete">("");
   const q = useQuery({ queryKey: ["student", id], queryFn: () => api<Student>(`/api/v1/students/${id}`) });
   if (q.isLoading) return <Loading />;
   if (q.error) return <ErrorNote error={q.error} />;
@@ -176,7 +178,13 @@ export function StudentPage() {
       <PageHeader
         title={s.name || "Unnamed student"}
         sub={`${s.applications.length} job${s.applications.length === 1 ? "" : "s"}, profiles shared in ${reachedSp}`}
-        actions={can("editor") && <><Button onClick={() => setDialog("merge")}>Merge a duplicate</Button><Button variant="primary" onClick={() => setDialog("edit")}>Edit student</Button></>}
+        actions={can("editor") && (
+          <>
+            <Button onClick={() => setDialog("merge")}>Merge a duplicate</Button>
+            <Button variant="primary" onClick={() => setDialog("edit")}>Edit student</Button>
+            {can("admin") && <Button variant="ghost" className="text-bad" onClick={() => setDialog("delete")}>Delete student</Button>}
+          </>
+        )}
       />
       {s.student_id !== id && <div className="mb-6"><Note>This record was merged into the one shown here.</Note></div>}
 
@@ -229,6 +237,12 @@ export function StudentPage() {
 
       <Dialog wide open={dialog === "edit"} onClose={() => setDialog("")} title="Edit student"><EditForm s={s} onDone={() => setDialog("")} /></Dialog>
       <Dialog wide open={dialog === "merge"} onClose={() => setDialog("")} title="Merge a duplicate"><MergeForm s={s} onDone={() => setDialog("")} /></Dialog>
+      {dialog === "delete" && (
+        <DeleteRecordDialog title={`Delete ${s.name || s.student_id}?`} label="Delete student" confirmation={s.student_id}
+          path={"/api/v1/students/" + encodeURIComponent(s.student_id)}
+          description="This removes the student from Students, job candidate lists, and the Interview Tracker, including all of their interviews and outcomes."
+          onClose={() => setDialog("")} onDeleted={() => navigate("/students")} />
+      )}
     </>
   );
 }

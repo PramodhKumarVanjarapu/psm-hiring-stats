@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes } from "react";
+import { useEffect, useId, useRef, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes } from "react";
 import type { Stage } from "../types";
 
 export const cx = (...c: (string | false | null | undefined)[]) => c.filter(Boolean).join(" ");
@@ -99,8 +99,8 @@ export function Pager({ total, skip, limit, onChange }: { total: number; skip: n
         {from.toLocaleString("en-IN")}–{to.toLocaleString("en-IN")} of {total.toLocaleString("en-IN")}
       </span>
       <div className="flex gap-2">
-        <Button disabled={skip === 0} onClick={() => onChange(Math.max(0, skip - limit))}>Previous</Button>
-        <Button disabled={to >= total} onClick={() => onChange(skip + limit)}>Next</Button>
+        <Button type="button" disabled={skip === 0} onClick={() => onChange(Math.max(0, skip - limit))}>Previous</Button>
+        <Button type="button" disabled={to >= total} onClick={() => onChange(skip + limit)}>Next</Button>
       </div>
     </div>
   );
@@ -197,6 +197,7 @@ export function Tabs<T extends string>({ value, onChange, items }: { value: T; o
 /* ---------- dialog ---------- */
 export function Dialog({ open, onClose, title, children, wide }: { open: boolean; onClose: () => void; title: string; children: ReactNode; wide?: boolean }) {
   const ref = useRef<HTMLDialogElement>(null);
+  const titleId = useId();
   useEffect(() => {
     const d = ref.current;
     if (!d) return;
@@ -206,6 +207,7 @@ export function Dialog({ open, onClose, title, children, wide }: { open: boolean
   return (
     <dialog
       ref={ref}
+      aria-labelledby={titleId}
       onClose={onClose}
       onCancel={onClose}
       className={cx("m-auto w-[calc(100%-2rem)] rounded-xl border border-line bg-surface p-0 text-ink shadow-xl", wide ? "max-w-2xl" : "max-w-md")}
@@ -213,7 +215,7 @@ export function Dialog({ open, onClose, title, children, wide }: { open: boolean
       {open && (
         <div className="p-6">
           <div className="mb-4 flex items-start justify-between gap-4">
-            <h2 className="text-lg font-semibold">{title}</h2>
+            <h2 id={titleId} className="text-lg font-semibold">{title}</h2>
             <button onClick={onClose} aria-label="Close" className="rounded px-2 text-xl leading-none text-muted hover:text-ink">×</button>
           </div>
           {children}

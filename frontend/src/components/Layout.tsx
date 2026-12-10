@@ -32,6 +32,7 @@ export function Layout() {
     { to: "/jobs", label: "Jobs" },
     { to: "/companies", label: "Companies" },
     { to: "/students", label: "Students" },
+    { to: "/interviews", label: "Interview tracker" },
     { to: "/conflicts", label: "Identity conflicts", badge: conflicts },
     { to: "/settings", label: "Settings" },
   ];

@@ -109,7 +109,7 @@ def save_analysis(db, aid: str, user: dict) -> dict:
                 sheet_url=doc["sheet_url"], sheet_title=(doc.get("preview") or {}).get("sheet_title"),
                 run_at=doc["created_at"], tr_rule=engine.TR_RULE, stages=data["stages"],
                 candidates=data["candidates"])
-    result = save_run(db, run)
+    result = save_run(db, run, analysis_id=aid)
 
     if settings.master_sheet_url and result.get("status") == "saved":
         try:

@@ -8,13 +8,15 @@ from __future__ import annotations
 import logging
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from .auth import ensure_admin
 from .config import settings
 from .db import ensure_indexes, get_db
-from .routers import analyses, auth, jobs, reports, settings as settings_router, students
+from .interviews import TrackerError
+from .routers import analyses, auth, interviews, jobs, reports, settings as settings_router, students
 
 log = logging.getLogger("analytics-api")
 
@@ -39,8 +41,14 @@ app.add_middleware(
     expose_headers=["Content-Disposition"],
 )
 
-for r in (auth.router, analyses.router, jobs.router, students.router, reports.router, settings_router.router):
+for r in (auth.router, analyses.router, jobs.router, students.router, reports.router, settings_router.router,
+          interviews.router):
     app.include_router(r)
+
+
+@app.exception_handler(TrackerError)
+async def tracker_error(_request: Request, exc: TrackerError):
+    return JSONResponse({"detail": str(exc)}, status_code=exc.status)
 
 
 @app.get("/health")

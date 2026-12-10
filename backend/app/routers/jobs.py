@@ -50,8 +50,11 @@ def patch_job(job_id: str, body: JobPatch):
 @router.delete("/jobs/{job_id}", dependencies=[Depends(admin)])
 def remove_job(job_id: str, confirm: bool = False):
     if not confirm:
-        raise HTTPException(400, "Add ?confirm=true to delete this job, its history and its applications.")
-    out = queries.delete_job(get_db(), job_id)
+        raise HTTPException(400, "Add ?confirm=true to delete this job, its history and its interviews.")
+    try:
+        out = queries.delete_job(get_db(), job_id)
+    except SaveBusy as exc:
+        raise HTTPException(409, str(exc)) from exc
     if not out:
         raise HTTPException(404, "Job not found.")
     return out

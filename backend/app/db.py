@@ -62,4 +62,10 @@ def ensure_indexes(db) -> None:
     db.analyses.create_index([("created_at", DESCENDING)])
     db.student_edits.create_index([("student_id", ASCENDING), ("at", DESCENDING)])
     db.students.create_index("name")
+    db.students.create_index("merged_from")
     db.students.create_index([("updated_at", DESCENDING)])
+
+    db.interview_applications.create_index([("job_id", ASCENDING), ("student_id", ASCENDING)], unique=True)
+    db.interview_applications.create_index("student_id")
+    db.interview_applications.create_index("final_outcome")
+    db.interview_applications.create_index("attempts.scheduled_date")

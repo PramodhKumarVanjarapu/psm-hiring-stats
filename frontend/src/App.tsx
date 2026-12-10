@@ -2,6 +2,9 @@ import { Navigate, Route, Routes } from "react-router-dom";
 import { useAuth } from "./auth";
 import { Layout } from "./components/Layout";
 import { Loading } from "./components/ui";
+import { TrackerLayout } from "./interviews/common";
+import { ActiveFunnelPage, HiringDrivePage, HiringDrivesPage, TrackerStudentPage, TrackerStudentsPage } from "./interviews/records";
+import { DailyInterviewsPage } from "./interviews/reports";
 import { CompaniesPage, CompanyPage } from "./pages/Companies";
 import { ConflictsPage } from "./pages/Conflicts";
 import { JobPage } from "./pages/Job";
@@ -29,6 +32,14 @@ export function App() {
         <Route path="companies/:name" element={<CompanyPage />} />
         <Route path="students" element={<StudentsPage />} />
         <Route path="students/:id" element={<StudentPage />} />
+        <Route path="interviews" element={<TrackerLayout />}>
+          <Route index element={<DailyInterviewsPage />} />
+          <Route path="students" element={<TrackerStudentsPage />} />
+          <Route path="students/:sid" element={<TrackerStudentPage />} />
+          <Route path="funnel" element={<ActiveFunnelPage />} />
+          <Route path="drives" element={<HiringDrivesPage />} />
+          <Route path="drives/:jid" element={<HiringDrivePage />} />
+        </Route>
         <Route path="conflicts" element={<ConflictsPage />} />
         <Route path="settings" element={<SettingsPage />} />
         <Route path="*" element={<Navigate to="/" />} />
