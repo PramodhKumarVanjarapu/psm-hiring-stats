@@ -90,6 +90,7 @@ export interface SaveResult {
   students_updated?: number;
   students_merged?: number;
   applications?: number;
+  applications_added?: number;
   applications_removed?: number;
   identity_conflicts?: number;
   master_sheet?: string;
@@ -116,19 +117,31 @@ export interface Preview {
   warnings: string[];
 }
 
+export type AnalysisSyncSource = { analysis_id: string } | { job_id: string };
+
+export interface AnalysisSyncChanges {
+  profiles_added: number;
+  profiles_updated: number;
+  students_merged: number;
+  identity_conflicts: number;
+  report_changed: boolean;
+}
+
 export interface Analysis {
   id: string;
   job_id: string;
   sheet_url: string;
   company?: string | null;
   role?: string | null;
-  status: "queued" | "running" | "done" | "failed" | "saved";
+  status: "queued" | "running" | "done" | "failed" | "saved" | "unchanged";
   message?: string;
   created_by?: string;
   created_at: string;
   updated_at: string;
   preview?: Preview | null;
   save_result?: SaveResult | null;
+  sync_source?: AnalysisSyncSource | null;
+  sync_changes?: AnalysisSyncChanges | null;
 }
 
 export type StageValues = Record<Stage, string | null>;

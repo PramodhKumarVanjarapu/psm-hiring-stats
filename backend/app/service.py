@@ -74,7 +74,7 @@ def _duplicate_response(stats_doc: dict) -> dict:
             "warnings": ["This run was already saved earlier, so nothing was written again."]}
 
 
-def save_run(db, run: RunIn, *, analysis_id: str | None = None) -> dict:
+def save_run(db, run: RunIn, *, analysis_id: str | None = None, keep_missing_applications: bool = False) -> dict:
     now = now_utc()
     run_at = as_utc(run.run_at) or now
     jkey = job_key(run.job_id)
@@ -92,36 +92,18 @@ def save_run(db, run: RunIn, *, analysis_id: str | None = None) -> dict:
         existing = db.job_stats.find_one({"_id": run.run_id})  # saved while we waited?
         if existing:
             return _duplicate_response(existing)
-        return _save_locked(db, run, jkey, run_at, now)
+        return _save_locked(db, run, jkey, run_at, now, keep_missing_applications)
     finally:
         release_lock(db, token)
 
 
-def _save_locked(db, run: RunIn, jkey: str, run_at, now) -> dict:
-    warnings: list[str] = []
-    job = db.jobs.find_one({"_id": jkey})
-    latest = db.job_stats.find_one({"job_key": jkey}, sort=[("run_at", -1)])
-    is_newest = latest is None or run_at >= as_utc(latest["run_at"])
-    if not is_newest:
-        warnings.append("A newer run of this job is already saved. This run was kept in the history "
-                        "only; the job's latest numbers and student list did not change.")
-    if job and run.sheet_url and job.get("sheet_urls") and run.sheet_url not in job["sheet_urls"]:
-        warnings.append("This Job ID was saved before from a different sheet link. "
-                        "Check that the Job ID is correct.")
-
-    # 1. Rows -> people -> students.
+def _resolve_run(db, run: RunIn, run_at, now):
     people, payload_conflicts, skipped = group_records(run.candidates)
-    if skipped:
-        warnings.append(f"{skipped} row(s) had no mobile, email or user id and were skipped.")
     resolver = StudentResolver(db, run_at, now)
     resolver.load(people)
     person_ids = [resolver.resolve(p) for p in people]
-    try:
-        counts = resolver.flush()
-    except DuplicateKeyError as exc:
-        raise IdentityClash(f"A student key was written by another process: {exc}") from exc
 
-    # 2. One application per student for this job (two people can land on one student).
+    # A candidate may appear in multiple stages or resolve to the same student as another row.
     apps: dict[str, dict] = {}
     for p, sid in zip(people, person_ids):
         sid = resolver.final_id(sid)
@@ -137,29 +119,90 @@ def _save_locked(db, run: RunIn, jkey: str, run_at, now) -> dict:
             a["bucket"] = a["bucket"] or p.bucket
             a["tr_cleared"] = a["tr_cleared"] or p.tr_cleared
 
+    conflicts = {c.id: c for c in [*payload_conflicts, *resolver.conflicts]}
+    return resolver, apps, conflicts, len(people), skipped
+
+
+def _application_details(app: dict) -> dict:
+    return {
+        "stages": app["stages"], "furthest_stage": furthest_stage(app["stages"]),
+        "category_at_run": app["category"], "product_at_run": app["product"],
+        "bucket_at_run": app["bucket"], "tr_cleared_at_run": app["tr_cleared"],
+    }
+
+
+def sync_changes(db, run: RunIn) -> dict:
+    """Compare the fetched sheet with persisted profiles without writing either."""
+    jkey = job_key(run.job_id)
+    now = now_utc()
+    resolver, apps, conflicts, _, _ = _resolve_run(db, run, as_utc(run.run_at) or now, now)
+    stored = {}
+    for app in db.applications.find({"job_key": jkey}):
+        sid = resolver.final_id(app["student_id"])
+        if sid not in stored or sid == app["student_id"]:
+            stored[sid] = app
+    added = apps.keys() - stored.keys()
+    changed = resolver.changed_profiles()
+    for sid in apps.keys() & stored.keys():
+        if any(stored[sid].get(field) != value for field, value in _application_details(apps[sid]).items()):
+            changed.add(sid)
+    recorded_conflicts = db.identity_conflicts.count_documents({
+        "_id": {"$in": list(conflicts)}, "job_ids": run.job_id,
+    })
+    latest = db.job_stats.find_one({"job_key": jkey}, {"stages": 1}, sort=[("run_at", -1)])
+    return {
+        "profiles_added": len(added),
+        "profiles_updated": len(changed - added),
+        "students_merged": len(resolver.merged_in_db),
+        "identity_conflicts": len(conflicts) - recorded_conflicts,
+        "report_changed": (latest or {}).get("stages") != {s: run.stages[s].model_dump() for s in STAGES},
+    }
+
+
+def _save_locked(db, run: RunIn, jkey: str, run_at, now, keep_missing_applications: bool) -> dict:
+    warnings: list[str] = []
+    job = db.jobs.find_one({"_id": jkey})
+    if keep_missing_applications and not job:
+        raise LookupError("The job was removed before the sync could be saved.")
+    latest = db.job_stats.find_one({"job_key": jkey}, sort=[("run_at", -1)])
+    is_newest = latest is None or run_at >= as_utc(latest["run_at"])
+    if not is_newest:
+        if keep_missing_applications:
+            raise RunMismatch("A newer run was saved while you were reviewing. Sync from the sheet again.")
+        warnings.append("A newer run of this job is already saved. This run was kept in the history "
+                        "only; the job's latest numbers and student list did not change.")
+    if job and run.sheet_url and job.get("sheet_urls") and run.sheet_url not in job["sheet_urls"]:
+        warnings.append("This Job ID was saved before from a different sheet link. "
+                        "Check that the Job ID is correct.")
+
+    resolver, apps, all_conflicts, people_count, skipped = _resolve_run(db, run, run_at, now)
+    if skipped:
+        warnings.append(f"{skipped} row(s) had no mobile, email or user id and were skipped.")
+    try:
+        counts = resolver.flush()
+    except DuplicateKeyError as exc:
+        raise IdentityClash(f"A student key was written by another process: {exc}") from exc
+
+    added = removed = 0
     if is_newest:
         ops = [ReplaceOne({"_id": f"{jkey}:{sid}"}, {
             "_id": f"{jkey}:{sid}", "job_key": jkey, "job_id": run.job_id, "student_id": sid,
-            "stages": a["stages"], "furthest_stage": furthest_stage(a["stages"]),
-            "category_at_run": a["category"], "product_at_run": a["product"],
-            "bucket_at_run": a["bucket"], "tr_cleared_at_run": a["tr_cleared"],
+            **_application_details(a),
             "run_id": run.run_id, "run_at": run_at, "updated_at": now,
         }, upsert=True) for sid, a in apps.items()]
         for i in range(0, len(ops), 1000):
-            db.applications.bulk_write(ops[i:i + 1000], ordered=False)
+            added += db.applications.bulk_write(ops[i:i + 1000], ordered=False).upserted_count
         # Students who were in the old run of this job but not in this one.
-        removed = db.applications.delete_many({"job_key": jkey, "run_id": {"$ne": run.run_id}}).deleted_count
-    else:
-        removed = 0
+        if not keep_missing_applications:
+            removed = db.applications.delete_many({"job_key": jkey, "run_id": {"$ne": run.run_id}}).deleted_count
 
     # 3. Conflicts (each one is stored once and counted every time it shows up again).
-    all_conflicts = {c.id: c for c in list(payload_conflicts) + list(resolver.conflicts)}
     _record_conflicts(db, all_conflicts.values(), run.job_id, now)
 
     summary = {
-        "rows_received": len(run.candidates), "rows_skipped": skipped, "people_in_run": len(people),
+        "rows_received": len(run.candidates), "rows_skipped": skipped, "people_in_run": people_count,
         **counts, "applications": len(apps) if is_newest else 0,
-        "applications_removed": removed, "identity_conflicts": len(all_conflicts),
+        "applications_added": added, "applications_removed": removed, "identity_conflicts": len(all_conflicts),
     }
 
     # 4. Stats snapshot. Its _id is the run_id, so it is written last: if anything above

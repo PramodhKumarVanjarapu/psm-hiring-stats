@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 from app import db as dbmod
 from app.analysis import runner
 from app.main import app
+from app.service import SaveBusy
 from test_api import H, admin_headers, rec, run, save  # noqa: F401  (sets env + settings)
 
 
@@ -132,6 +133,135 @@ def test_analysis_permission_error_is_friendly(client):
     upload_pools(client)
     a = analyse(client, client.A, url="https://docs.google.com/spreadsheets/d/missing")
     assert a["status"] == "failed" and "bot@proj.iam.gserviceaccount.com" in a["message"]
+
+
+@pytest.mark.parametrize("save_busy", [False, True])
+def test_sync_refetches_saved_sheet_and_adds_job_profiles(client, monkeypatch, save_busy):
+    upload_pools(client)
+    editor = make_user(client, "sync@x.com", "editor")
+    viewer = make_user(client, "sync-view@x.com", "viewer")
+    original = analyse(client, editor)
+    source = f"/api/v1/analyses/{original['id']}"
+    job_sync = "/api/v1/jobs/N-1/sync"
+    assert client.post(source + "/sync", headers=editor).status_code == 400
+    assert client.post(source + "/save", headers=editor).status_code == 200
+    assert client.post(source + "/sync", headers=viewer).status_code == 403
+    assert client.post(job_sync, headers=viewer).status_code == 403
+    assert client.post("/api/v1/analyses/missing/sync", headers=editor).status_code == 404
+    assert client.post("/api/v1/jobs/missing/sync", headers=editor).status_code == 404
+
+    save(client, run("OTHER", [rec("TA", "9876543290", name="Existing student", email="existing@x.com")], sheet_url=None))
+    assert client.post("/api/v1/jobs/OTHER/sync", headers=editor).status_code == 400
+    absent = client.db.students.find_one({"mobile": P[-1][1]})["_id"]
+    interview = client.post("/api/v1/interviews/schedule", json={
+        "job_id": "N-1", "student_ids": [absent], "round": "TR1", "scheduled_date": "2099-12-31",
+    }, headers=editor)
+    assert interview.status_code == 200, interview.text
+    prior_interview = client.db.interview_applications.find_one({"student_id": absent})
+    assert client.patch("/api/v1/jobs/N-1", json={"company": "Nubra Updated"}, headers=editor).status_code == 200
+
+    refreshed = Book("Nubra refreshed", [WS("TA", [HDR + ["Job ID"]] + [row + ["N-1"] for row in P[:-1]] + [
+        ["Existing student", "9876543290", "existing@x.com", "http://r/90", "N-1"],
+        ["New student", "9876543291", "fresh@x.com", "http://r/91", "N-1"],
+    ]), *BOOK.tabs[1:]])
+    fetched = []
+
+    class RefreshedClient:
+        def open_by_url(self, url):
+            fetched.append(url)
+            return refreshed
+
+    monkeypatch.setattr(runner, "sheets_client", RefreshedClient)
+    started = client.post(job_sync if save_busy else source + "/sync", headers=editor)
+    assert started.status_code == 200, started.text
+    queued = started.json()
+    assert queued["id"] != original["id"] and queued["status"] == "queued"
+    assert fetched == [original["sheet_url"]]
+    path = f"/api/v1/analyses/{queued['id']}"
+    pending = client.get(path, headers=editor).json()
+    assert pending["status"] == "done" and pending["save_result"] is None
+    assert pending["sync_changes"]["profiles_added"] == 2
+    assert client.db.applications.count_documents({"job_key": "N-1"}) == 10
+    assert client.db.students.find_one({"mobile": "9876543291"}) is None
+    assert client.get("/api/v1/jobs/N-1", headers=editor).json()["latest_stats"]["run_id"] == original["id"]
+
+    if save_busy:
+        real_save = runner.save_run
+
+        def busy(*args, **kwargs):
+            raise SaveBusy("Another save is in progress.")
+
+        monkeypatch.setattr(runner, "save_run", busy)
+        assert client.post(path + "/save", headers=editor).status_code == 409
+        assert client.get(path, headers=editor).json()["status"] == "done"
+        monkeypatch.setattr(runner, "save_run", real_save)
+    assert client.post(path + "/save", headers=viewer).status_code == 403
+    assert client.post(path + "/save", headers=editor).status_code == 200
+    synced = client.get(path, headers=editor).json()
+
+    expected_source = {"job_id": "N-1"} if save_busy else {"analysis_id": original["id"]}
+    assert synced["status"] == "saved" and synced["sync_source"] == expected_source
+    assert synced["preview"]["sheet_title"] == "Nubra refreshed"
+    assert synced["preview"]["stages"]["TA"]["unique"] == 11
+    assert synced["save_result"]["students_created"] == 1
+    assert synced["save_result"]["applications_added"] == 2
+    assert synced["save_result"]["applications_removed"] == 0
+    assert client.db.applications.count_documents({"job_key": "N-1"}) == 12
+    assert client.db.interview_applications.find_one({"student_id": absent}) == prior_interview
+    job = client.get("/api/v1/jobs/N-1", headers=editor).json()
+    assert job["company"] == "Nubra Updated"
+    assert job["latest_stats"]["run_id"] == synced["id"]
+    assert client.get(source, headers=editor).json()["preview"]["stages"]["TA"]["unique"] == 10
+
+    repeat = client.post(job_sync, headers=editor).json()
+    repeat_path = f"/api/v1/analyses/{repeat['id']}"
+    repeated = client.get(repeat_path, headers=editor).json()
+    assert repeated["status"] == "unchanged" and repeated["save_result"] is None
+    assert not any(repeated["sync_changes"].values())
+    assert client.post(repeat_path + "/save", headers=editor).status_code == 400
+    assert client.db.applications.count_documents({"job_key": "N-1"}) == 12
+
+
+def test_job_sync_uses_the_link_saved_by_an_imported_run(client):
+    upload_pools(client)
+    initial = run("N-1", [rec("TA", P[0][1])])
+    save(client, initial)
+    assert not client.db.analyses.find_one({"_id": initial["run_id"]})
+
+    response = client.post("/api/v1/jobs/N-1/sync", headers=client.A)
+    assert response.status_code == 200, response.text
+    queued = response.json()
+    assert queued["sync_source"] == {"job_id": "N-1"}
+    assert queued["sheet_url"] == initial["sheet_url"]
+    path = f"/api/v1/analyses/{queued['id']}"
+    pending = client.get(path, headers=client.A).json()
+    assert pending["status"] == "done" and pending["sync_changes"]["profiles_added"] == 9
+    assert client.post(path + "/save", headers=client.A).status_code == 200
+    synced = client.get(path, headers=client.A).json()
+    assert synced["status"] == "saved" and synced["save_result"]["applications_added"] == 9
+
+
+def test_sync_prompts_when_an_existing_profile_changes(client, monkeypatch):
+    upload_pools(client)
+    original = analyse(client, client.A)
+    original_path = f"/api/v1/analyses/{original['id']}"
+    assert client.post(original_path + "/save", headers=client.A).status_code == 200
+
+    first = P[0]
+    updated = ["Updated name", *first[1:], "N-1"]
+    rows = [HDR + ["Job ID"], updated, *[row + ["N-1"] for row in P[1:]]]
+    refreshed = Book(BOOK.title, [WS("TA", rows), *BOOK.tabs[1:]])
+    monkeypatch.setattr(FakeClient, "open_by_url", lambda self, url: refreshed)
+
+    started = client.post(original_path + "/sync", headers=client.A).json()
+    path = f"/api/v1/analyses/{started['id']}"
+    pending = client.get(path, headers=client.A).json()
+    assert pending["status"] == "done"
+    assert pending["sync_changes"]["profiles_added"] == 0
+    assert pending["sync_changes"]["profiles_updated"] == 1
+    assert client.db.students.find_one({"mobile": first[1]})["name"] == first[0]
+    assert client.post(path + "/save", headers=client.A).status_code == 200
+    assert client.db.students.find_one({"mobile": first[1]})["name"] == "Updated name"
 
 
 def test_bad_pool_file_rejected(client):

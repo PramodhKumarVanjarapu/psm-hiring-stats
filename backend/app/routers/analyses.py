@@ -47,6 +47,19 @@ def get(aid: str):
     return a
 
 
+@router.post("/{aid}/sync")
+def sync(aid: str, tasks: BackgroundTasks, user=Depends(editor)):
+    db = get_db()
+    try:
+        a = runner.create_sync(db, aid, user)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    tasks.add_task(runner.run_analysis, db, a["id"])
+    return a
+
+
 @router.post("/{aid}/save")
 def save(aid: str, user=Depends(editor)):
     try:

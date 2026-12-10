@@ -287,6 +287,17 @@ class StudentResolver:
         self._index(sid)
 
     # ---- writing -------------------------------------------------------- #
+    def changed_profiles(self) -> set[str]:
+        def details(doc):
+            return (
+                tuple(doc.get(field) for field in (*PROFILE_FIELDS, "mobile")),
+                frozenset(doc.get("emails", [])),
+                frozenset(doc.get("user_ids", [])),
+            )
+
+        return {sid for sid in self.touched - self.new_ids
+                if details(self.docs[sid]) != details(self.original[sid])}
+
     def flush(self) -> dict:
         db, now = self.db, self.now
         merged = 0

@@ -1,9 +1,10 @@
 from typing import Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from fastapi.responses import Response
 
 from .. import queries
+from ..analysis import runner
 from ..auth import admin, editor, viewer
 from ..db import get_db
 from ..schemas import JobPatch, RunIn
@@ -45,6 +46,19 @@ def patch_job(job_id: str, body: JobPatch):
     if not out:
         raise HTTPException(404, "Job not found.")
     return out
+
+
+@router.post("/jobs/{job_id}/sync")
+def sync_job(job_id: str, tasks: BackgroundTasks, user=Depends(editor)):
+    db = get_db()
+    try:
+        analysis = runner.create_job_sync(db, job_id, user)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    tasks.add_task(runner.run_analysis, db, analysis["id"])
+    return analysis
 
 
 @router.delete("/jobs/{job_id}", dependencies=[Depends(admin)])

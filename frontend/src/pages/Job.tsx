@@ -5,6 +5,7 @@ import { api, download } from "../api";
 import { useAuth } from "../auth";
 import { DeleteRecordDialog } from "../components/DeleteRecord";
 import { FunnelStrip } from "../components/FunnelStrip";
+import { SheetSyncButton } from "../components/SheetSyncButton";
 import { BucketFunnelTable, PriorityTables, StageSummaryTable, countsOf, missingOf } from "../components/StageViews";
 import { Button, CategoryTag, Dialog, Empty, ErrorNote, Field, Input, LabelChip, Loading, Note, PageHeader, Pager, Section, Select, Table, Tabs, Td, Th } from "../components/ui";
 import { date, num } from "../format";
@@ -141,6 +142,7 @@ export function JobPage() {
           <Link to={TRACKER_PATH + "/drives/" + encodeURIComponent(job.job_key)}
             className="inline-flex items-center rounded-md border border-line bg-surface px-3.5 py-2 text-sm font-medium hover:bg-sunken">Interview tracker</Link>
           {job.sheet_url && <a href={job.sheet_url} target="_blank" rel="noreferrer"><Button>Open sheet</Button></a>}
+          {job.sheet_url && can("editor") && <SheetSyncButton source={{ job_id: job.job_key }} />}
           {can("editor") && <Button onClick={() => setDialog("edit")}>Edit details</Button>}
           {can("admin") && <Button variant="ghost" className="text-bad" onClick={() => setDialog("delete")}>Delete</Button>}
         </>}

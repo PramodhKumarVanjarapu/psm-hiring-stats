@@ -4,8 +4,9 @@ import { Link, useNavigate, useParams } from "react-router-dom";
 import { api } from "../api";
 import { useAuth } from "../auth";
 import { FunnelStrip } from "../components/FunnelStrip";
+import { SheetSyncButton } from "../components/SheetSyncButton";
 import { BucketFunnelTable, PriorityTables, StageSummaryTable, countsOf, missingOf } from "../components/StageViews";
-import { Button, ErrorNote, Field, Input, Loading, Note, PageHeader, Section, Select, Table, Tabs, Td, Th } from "../components/ui";
+import { Button, Dialog, ErrorNote, Field, Input, Loading, Note, PageHeader, Section, Select, Table, Tabs, Td, Th } from "../components/ui";
 import { date, num, pct } from "../format";
 import { STAGES, STAGE_NAMES, type Analysis, type SaveResult, type Stage } from "../types";
 
@@ -74,18 +75,19 @@ function StartForm() {
 function StatusText({ a }: { a: Analysis }) {
   const map = {
     queued: ["Waiting", "text-muted"], running: ["Running", "text-primary"], done: ["Ready to save", "text-warn"],
-    failed: ["Failed", "text-bad"], saved: ["Saved", "text-good"]
+    failed: ["Failed", "text-bad"], saved: ["Saved", "text-good"], unchanged: ["No changes", "text-muted"],
   } as const;
   const [t, c] = map[a.status];
   return <span className={`font-medium ${c}`}>{t}</span>;
 }
 
-function SaveSummary({ r }: { r: SaveResult }) {
+function SaveSummary({ r, synced }: { r: SaveResult; synced: boolean }) {
   return (
     <Note tone={r.status === "saved" ? "good" : "info"}>
       {r.status === "saved" ? (
         <>
-          <strong>Saved.</strong> Students: {num(r.students_created)} new, {num(r.students_updated)} updated, {num(r.students_merged)} merged.
+          <strong>{synced ? "Synced." : "Saved."}</strong> Students: {num(r.students_created)} new, {num(r.students_updated)} updated, {num(r.students_merged)} merged.
+          {synced && ` ${num(r.applications_added)} ${r.applications_added === 1 ? "profile" : "profiles"} added to this job.`}
           {" "}Applications: {num(r.applications)}{r.applications_removed ? ` (${num(r.applications_removed)} removed from the earlier run)` : ""}.
           {" "}Identity conflicts: {num(r.identity_conflicts)}.{r.master_sheet === "appended" ? " Master sheet updated." : ""}
         </>
@@ -99,29 +101,62 @@ function Preview({ a }: { a: Analysis }) {
   const qc = useQueryClient();
   const [tab, setTab] = useState<"summary" | "priority" | "buckets" | "products" | "checks">("summary");
   const [prodStage, setProdStage] = useState<Stage>("TA");
+  const [reviewOpen, setReviewOpen] = useState(() => !!a.sync_source && a.status === "done");
   const save = useMutation({
     mutationFn: () => api<SaveResult>(`/api/v1/analyses/${a.id}/save`, { method: "POST" }),
-    onSuccess: () => { qc.invalidateQueries(); },
+    onSuccess: () => { setReviewOpen(false); void qc.invalidateQueries(); },
   });
   const p = a.preview!;
   const result = save.data || a.save_result;
   const saved = a.status === "saved" || !!save.data;
+  const awaitingApproval = a.status === "done" && !!a.sync_source && !saved;
+  const changes = a.sync_changes;
+  const closeReview = () => { if (!save.isPending) setReviewOpen(false); };
 
   return (
     <>
       {p.warnings.length > 0 && <div className="mb-6 space-y-2">{p.warnings.map((w, i) => <Note key={i} tone="warn">{w}</Note>)}</div>}
+      {a.status === "unchanged" && <div className="mb-6"><Note>No new profiles or changes found.</Note></div>}
 
       <div className="mb-8 flex flex-wrap items-center gap-3">
-        {!saved && can("editor") && (
-          <Button variant="primary" disabled={save.isPending} onClick={() => save.mutate()}>
-            {save.isPending ? "Saving… (a sleeping server can take a minute)" : "Save to database"}
+        {a.status === "done" && !saved && can("editor") && (
+          <Button variant="primary" disabled={save.isPending} onClick={() => {
+            if (awaitingApproval) setReviewOpen(true);
+            else save.mutate();
+          }}>
+            {save.isPending ? "Saving…" : awaitingApproval ? "Add to database" : "Save to database"}
           </Button>
         )}
-        {saved && <Link to={`/jobs/${encodeURIComponent(a.job_id)}`}><Button variant="primary">Open the job</Button></Link>}
+        {(saved || a.sync_source) && <Link to={`/jobs/${encodeURIComponent(a.job_id)}`}><Button variant={awaitingApproval ? "secondary" : "primary"}>Open the job</Button></Link>}
+        {saved && can("editor") && <SheetSyncButton source={{ analysis_id: a.id }} />}
+        {a.status === "unchanged" && a.sync_source && can("editor") && <SheetSyncButton source={a.sync_source} />}
         <Link to="/analyses/new"><Button>Run another analysis</Button></Link>
       </div>
-      {save.error && <div className="mb-6"><ErrorNote error={save.error} /></div>}
-      {result && <div className="mb-6 space-y-2"><SaveSummary r={result} />{result.warnings?.map((w, i) => <Note key={i} tone="warn">{w}</Note>)}</div>}
+      {save.error && !reviewOpen && <div className="mb-6"><ErrorNote error={save.error} /></div>}
+      {result && <div className="mb-6 space-y-2"><SaveSummary r={result} synced={!!a.sync_source} />{result.warnings?.map((w, i) => <Note key={i} tone="warn">{w}</Note>)}</div>}
+
+      {awaitingApproval && can("editor") && (
+        <Dialog open={reviewOpen} onClose={closeReview} title="Review sheet changes">
+          <div className="space-y-4">
+            {changes ? (
+              <ul className="list-disc space-y-1 pl-5 text-sm">
+                {changes.profiles_added > 0 && <li>New profiles for this job · {num(changes.profiles_added)}</li>}
+                {changes.profiles_updated > 0 && <li>Profiles with updated details · {num(changes.profiles_updated)}</li>}
+                {changes.students_merged > 0 && <li>Student records to merge · {num(changes.students_merged)}</li>}
+                {changes.identity_conflicts > 0 && <li>New identity conflicts · {num(changes.identity_conflicts)}</li>}
+                {changes.report_changed && <li>The sheet report has changed.</li>}
+              </ul>
+            ) : <p>The refreshed sheet is ready to add to the database.</p>}
+            {save.error && <ErrorNote error={save.error} />}
+            <div className="flex justify-end gap-2">
+              <Button type="button" onClick={closeReview} disabled={save.isPending}>Review details</Button>
+              <Button type="button" variant="primary" disabled={save.isPending} onClick={() => save.mutate()}>
+                {save.isPending ? "Adding…" : "Add to database"}
+              </Button>
+            </div>
+          </div>
+        </Dialog>
+      )}
 
       <Section title="Funnel"><FunnelStrip counts={countsOf(p.stages)} missing={missingOf(p.stages)} /></Section>
 
@@ -181,6 +216,7 @@ function Preview({ a }: { a: Analysis }) {
 }
 
 function AnalysisView({ id }: { id: string }) {
+  const { can } = useAuth();
   const q = useQuery({
     queryKey: ["analysis", id],
     queryFn: () => api<Analysis>(`/api/v1/analyses/${id}`),
@@ -200,17 +236,18 @@ function AnalysisView({ id }: { id: string }) {
       {(a.status === "queued" || a.status === "running") && (
         <div className="rounded-lg border border-line bg-surface px-5 py-6" aria-live="polite">
           <div className="mb-3 h-1.5 overflow-hidden rounded bg-sunken"><div className="h-full w-1/3 animate-pulse rounded bg-primary" /></div>
-          <p className="font-medium">Reading the sheet…</p>
+          <p className="font-medium">{a.sync_source ? "Syncing from the sheet…" : "Reading the sheet…"}</p>
           <p className="text-sm text-muted">{a.message}</p>
         </div>
       )}
       {a.status === "failed" && (
         <div className="space-y-4">
           <Note tone="bad">{a.message}</Note>
-          <Link to="/analyses/new"><Button>Try again</Button></Link>
+          {a.sync_source && can("editor") ? <SheetSyncButton source={a.sync_source} label="Retry sync" />
+            : <Link to="/analyses/new"><Button>Try again</Button></Link>}
         </div>
       )}
-      {(a.status === "done" || a.status === "saved") && a.preview && <Preview a={a} />}
+      {(a.status === "done" || a.status === "saved" || a.status === "unchanged") && a.preview && <Preview a={a} />}
     </>
   );
 }
