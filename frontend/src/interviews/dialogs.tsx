@@ -4,14 +4,14 @@ import { api, ApiError } from "../api";
 import { useAuth } from "../auth";
 import { DeleteConfirmation, DeleteRecordDialog } from "../components/DeleteRecord";
 import { Button, Dialog, Empty, ErrorNote, Field, Input, Loading, Note, Pager, Select } from "../components/ui";
-import { TrackerStatus, useDriveCandidates, useRefreshTracker } from "./common";
+import { TrackerStatus, useDriveCandidates, useRefreshTracker, useRoundOptions } from "./common";
 import {
-  ATTENDANCE, INTERVIEW_ROUNDS, RESULTS, TRACKER, auditTime, todayIST,
+  ATTENDANCE, NEXT_ROUND_RESULT, RESULTS, TRACKER, auditTime, resultLabel, roundLabel, todayIST,
   type Application, type Attempt, type AttemptDetail, type Attendance, type Drive, type JobCandidate, type Result,
 } from "./types";
 
 type Close = { onClose: () => void };
-export type ScheduleDefaults = { jobId?: string; student?: JobCandidate; round?: string; date?: string };
+export type ScheduleDefaults = { jobId?: string; student?: JobCandidate; round?: string; date?: string; singleCandidate?: boolean };
 
 function SaveActions({ onClose, busy, disabled, label }: Close & { busy: boolean; disabled?: boolean; label: string }) {
   return (
@@ -25,6 +25,7 @@ function SaveActions({ onClose, busy, disabled, label }: Close & { busy: boolean
 export function ScheduleDialog({ defaults, onClose, onScheduled }: Close & {
   defaults: ScheduleDefaults; onScheduled?: (date: string) => void;
 }) {
+  const singleCandidate = defaults.singleCandidate ? defaults.student : undefined;
   const [jobId, setJobId] = useState(defaults.jobId ?? "");
   const [round, setRound] = useState(defaults.round ?? "");
   const [date, setDate] = useState(defaults.date ?? todayIST());
@@ -34,11 +35,12 @@ export function ScheduleDialog({ defaults, onClose, onScheduled }: Close & {
   const [conflicts, setConflicts] = useState<string[]>([]);
   const refresh = useRefreshTracker();
   const drives = useQuery({ queryKey: ["interviews", "drives"], queryFn: () => api<Drive[]>(TRACKER + "/drives") });
-  const students = useDriveCandidates(jobId, search, 25, skip);
+  const students = useDriveCandidates(singleCandidate ? "" : jobId, search, 25, skip);
+  const catalog = useRoundOptions();
   const roundOptions: readonly string[] = selected.length
     ? selected[0].schedulable_rounds.filter((value) => selected.every((student) => student.schedulable_rounds.includes(value)))
-    : INTERVIEW_ROUNDS;
-  const selectedRound = roundOptions.includes(round) ? round : "";
+    : [];
+  const selectedRound = roundOptions.includes(round) ? round : roundOptions[0] ?? "";
   const save = useMutation({
     mutationFn: () => api<{ items: { student_id: string; status: "Scheduled" | "Already scheduled" | "Conflict" }[] }>(
       TRACKER + "/schedule", {
@@ -62,6 +64,8 @@ export function ScheduleDialog({ defaults, onClose, onScheduled }: Close & {
       ? current.filter((s) => s.student_id !== student.student_id) : [...current, student],
   );
   const activeDrives = drives.data?.filter((drive) => drive.status === "Active") ?? [];
+  const job = drives.data?.find((drive) => drive.job_id === jobId);
+  const canSave = !!selected.length && !!selectedRound && job?.status === "Active";
   const setDrive = (value: string) => {
     setJobId(value);
     setRound("");
@@ -73,64 +77,87 @@ export function ScheduleDialog({ defaults, onClose, onScheduled }: Close & {
   };
   const close = () => { if (!save.isPending) onClose(); };
   return (
-    <Dialog open onClose={close} title="Schedule interviews" wide>
-      <form className="space-y-4" onSubmit={(event) => { event.preventDefault(); save.mutate(); }}>
+    <Dialog open onClose={close} title={singleCandidate ? "Schedule interview" : "Schedule interviews"} wide={!singleCandidate}>
+      <form className="space-y-4" onSubmit={(event) => {
+        event.preventDefault();
+        if (canSave && !save.isPending) save.mutate();
+      }}>
         {drives.error && <ErrorNote error={drives.error} />}
-        {!drives.isLoading && !drives.error && !activeDrives.length && <Note>Save a job in Jobs or reopen an existing drive before scheduling.</Note>}
-        <Field label="Job">
-          <Select required value={jobId} disabled={save.isPending} onChange={(event) => setDrive(event.target.value)}>
-            <option value="">Select an active job</option>
-            {activeDrives.map((drive) => (
-              <option key={drive.job_id} value={drive.job_id}>{[drive.job_id, drive.company, drive.role].filter(Boolean).join(" · ")}</option>
-            ))}
-          </Select>
-        </Field>
+        {singleCandidate ? (
+          <>
+            <div>
+              <p className="text-sm font-medium">Candidate</p>
+              <p>{singleCandidate.name} <span className="text-sm text-muted">{singleCandidate.student_id}</span></p>
+              <p className="text-sm text-muted">{[jobId, job?.company, job?.role].filter(Boolean).join(" · ")}</p>
+            </div>
+            {job?.status === "Closed" && <Note>Reopen this drive before scheduling.</Note>}
+          </>
+        ) : (
+          <>
+            {!drives.isLoading && !drives.error && !activeDrives.length && <Note>Save a job in Jobs or reopen an existing drive before scheduling.</Note>}
+            <Field label="Job">
+              <Select required value={jobId} disabled={save.isPending} onChange={(event) => setDrive(event.target.value)}>
+                <option value="">Select an active job</option>
+                {activeDrives.map((drive) => (
+                  <option key={drive.job_id} value={drive.job_id}>{[drive.job_id, drive.company, drive.role].filter(Boolean).join(" · ")}</option>
+                ))}
+              </Select>
+            </Field>
+          </>
+        )}
         <div className="grid grid-cols-2 gap-3">
           <Field label="Round">
-            <Select required value={selectedRound} onChange={(event) => setRound(event.target.value)}>
-              <option value="">Select a round</option>
-              {roundOptions.map((value) => <option key={value}>{value}</option>)}
+            <Select required disabled={!roundOptions.length || save.isPending} value={selectedRound}
+              onChange={(event) => setRound(event.target.value)}>
+              {!selectedRound && <option value="">{singleCandidate ? "No round ready to schedule" : selected.length ? "No shared round" : "Select candidates first"}</option>}
+              {roundOptions.map((value) => <option key={value} value={value}>{roundLabel(value, catalog.data)}</option>)}
             </Select>
           </Field>
           <Field label="Scheduled date (IST)"><Input type="date" required value={date} onChange={(event) => setDate(event.target.value)} /></Field>
         </div>
-        <Field label="Find job candidates">
-          <Input type="search" placeholder="Student ID or name" value={search} disabled={!jobId}
-            onChange={(event) => { setSearch(event.target.value); setSkip(0); }} />
-        </Field>
-        {jobId && <div className="max-h-48 overflow-auto rounded-md border border-line">
-          {students.error ? <ErrorNote error={students.error} /> : students.isLoading ? <Loading /> :
-            !students.data?.items.length ? <Empty title={search ? "No matching candidates" : "No candidates on this job"} /> : (
-              students.data.items.map((student) => {
-                const checked = selected.some((s) => s.student_id === student.student_id);
-                const ready = student.schedulable_rounds.length > 0;
-                return (
-                  <label key={student.student_id} className="flex items-center gap-2 border-b border-line px-3 py-2 last:border-0">
-                    <input type="checkbox" checked={checked} disabled={!checked && (!ready || selected.length >= 100)} onChange={() => toggle(student)} />
-                    {student.name} <span className="text-xs text-muted">{student.student_id} · {student.product}</span>
-                    {!ready && <span className="text-xs text-muted">No round ready to schedule</span>}
-                  </label>
-                );
-              })
-            )}
-        </div>}
-        {students.data && <Pager total={students.data.total} skip={skip} limit={25} onChange={setSkip} />}
-        <div>
-          <p className="mb-1 text-sm text-muted" aria-live="polite">{selected.length} selected{selected.length === 100 && " · Batch limit reached"}</p>
-          <div className="flex max-h-20 flex-wrap gap-1 overflow-auto">
-            {selected.map((s) => (
-              <button key={s.student_id} type="button" className="rounded bg-sunken px-2 py-1 text-xs hover:text-primary"
-                aria-label={"Remove " + s.name + " (" + s.student_id + ")"} onClick={() => toggle(s)}>
-                {s.student_id} ×
-              </button>
-            ))}
-          </div>
-        </div>
-        {selected.length > 0 && !roundOptions.length && <Note tone="warn">Choose students who are ready for the same round.</Note>}
-        {conflicts.length > 0 && <Note tone="warn">Review these applications and retry scheduling {conflicts.join(", ")}. Other students were scheduled.</Note>}
+        {!singleCandidate && (
+          <>
+            <Field label="Find job candidates">
+              <Input type="search" placeholder="Student ID or name" value={search} disabled={!jobId}
+                onChange={(event) => { setSearch(event.target.value); setSkip(0); }} />
+            </Field>
+            {jobId && <div className="max-h-48 overflow-auto rounded-md border border-line">
+              {students.error ? <ErrorNote error={students.error} /> : students.isLoading ? <Loading /> :
+                !students.data?.items.length ? <Empty title={search ? "No matching candidates" : "No candidates on this job"} /> : (
+                  students.data.items.map((student) => {
+                    const checked = selected.some((s) => s.student_id === student.student_id);
+                    const ready = student.schedulable_rounds.length > 0;
+                    return (
+                      <label key={student.student_id} className="flex items-center gap-2 border-b border-line px-3 py-2 last:border-0">
+                        <input type="checkbox" checked={checked} disabled={!checked && (!ready || selected.length >= 100)} onChange={() => toggle(student)} />
+                        {student.name} <span className="text-xs text-muted">{student.student_id} · {student.product}</span>
+                        <span className="ml-auto text-xs text-muted">{ready
+                          ? roundLabel(student.schedulable_rounds[0], catalog.data) : "No round ready to schedule"}</span>
+                      </label>
+                    );
+                  })
+                )}
+            </div>}
+            {students.data && <Pager total={students.data.total} skip={skip} limit={25} onChange={setSkip} />}
+            <div>
+              <p className="mb-1 text-sm text-muted" aria-live="polite">{selected.length} selected{selected.length === 100 && " · Batch limit reached"}</p>
+              <div className="flex max-h-20 flex-wrap gap-1 overflow-auto">
+                {selected.map((s) => (
+                  <button key={s.student_id} type="button" className="rounded bg-sunken px-2 py-1 text-xs hover:text-primary"
+                    aria-label={"Remove " + s.name + " (" + s.student_id + ")"} onClick={() => toggle(s)}>
+                    {s.student_id} ×
+                  </button>
+                ))}
+              </div>
+            </div>
+            {selected.length > 0 && !roundOptions.length && <Note tone="warn">Choose students who are ready for the same round.</Note>}
+          </>
+        )}
+        {conflicts.length > 0 && <Note tone="warn">{singleCandidate
+          ? "The application changed while you were scheduling. Review it and try again."
+          : `Review these applications and retry scheduling ${conflicts.join(", ")}. Other students were scheduled.`}</Note>}
         {save.error && <ErrorNote error={save.error} />}
-        <SaveActions onClose={close} busy={save.isPending}
-          disabled={!selected.length || !selectedRound || !activeDrives.some((drive) => drive.job_id === jobId)} label="Schedule" />
+        <SaveActions onClose={close} busy={save.isPending} disabled={!canSave} label="Schedule" />
       </form>
     </Dialog>
   );
@@ -139,7 +166,7 @@ export function ScheduleDialog({ defaults, onClose, onScheduled }: Close & {
 const textareaClass = "w-full rounded-md border border-line bg-surface px-3 py-2 text-sm";
 const changeLabels: Record<string, string> = {
   attendance: "Attendance", result: "Result", next_round: "Next round", feedback: "Feedback",
-  rejection_reason: "Rejection reason", final_outcome: "Final outcome",
+  rejection_reason: "Rejection reason", final_outcome: "Final outcome", later_rounds: "Later rounds",
 };
 
 function AttemptAudit({ attempt }: { attempt: AttemptDetail }) {
@@ -167,7 +194,7 @@ export function AttemptDialog({ attempt, onClose }: Close & { attempt: Attempt }
   const path = TRACKER + "/applications/" + attempt.application_id + "/attempts/" + attempt.id;
   const detail = useQuery({ queryKey: ["interviews", "attempt", attempt.id], queryFn: () => api<AttemptDetail>(path) });
   return (
-    <Dialog open onClose={onClose} title={attempt.round + " · " + attempt.scheduled_date + " IST"}>
+    <Dialog open onClose={onClose} title={(attempt.round_label ?? attempt.round) + " · " + attempt.scheduled_date + " IST"}>
       {detail.isLoading ? <Loading /> : detail.error ? <ErrorNote error={detail.error} /> : detail.data && (
         can("editor") ? (
           <AttemptForm key={detail.data.revision} attempt={detail.data} path={path} onClose={onClose} reload={detail.refetch} />
@@ -175,9 +202,9 @@ export function AttemptDialog({ attempt, onClose }: Close & { attempt: Attempt }
           <div className="space-y-3">
             <div className="flex flex-wrap gap-2">
               <TrackerStatus value={detail.data.display_attendance} />
-              {detail.data.result && <TrackerStatus value={detail.data.result} />}
+              {detail.data.result && <TrackerStatus value={resultLabel(detail.data.result)} />}
             </div>
-            {detail.data.next_round && <p>Next round · {detail.data.next_round}</p>}
+            {detail.data.next_round && <p>Next round · {detail.data.next_round_label ?? detail.data.next_round}</p>}
             {detail.data.feedback && <p className="whitespace-pre-wrap break-words">Feedback · {detail.data.feedback}</p>}
             {detail.data.rejection_reason && <p className="whitespace-pre-wrap break-words">Rejection reason · {detail.data.rejection_reason}</p>}
             <AttemptAudit attempt={detail.data} />
@@ -192,27 +219,32 @@ function AttemptForm({ attempt, path, onClose, reload }: Close & {
   attempt: AttemptDetail; path: string; reload: () => void;
 }) {
   const [attendance, setAttendance] = useState<Attendance>(attempt.attendance);
-  const [result, setResult] = useState<Result>(attempt.result ?? "Result pending");
+  const [result, setResult] = useState<Result>(resultLabel(attempt.result ?? "Result pending"));
   const [nextRound, setNextRound] = useState(attempt.next_round ?? "");
   const [feedback, setFeedback] = useState(attempt.feedback ?? "");
   const [reason, setReason] = useState(attempt.rejection_reason ?? "");
   const [deleting, setDeleting] = useState(false);
   const refresh = useRefreshTracker();
+  const catalog = useRoundOptions();
+  const nextRoundOptions = Array.from(new Set([
+    ...attempt.next_round_options,
+    ...((!attempt.is_current || !attempt.next_round_options.length) && attempt.next_round ? [attempt.next_round] : []),
+  ]));
+  const selectedNextRound = nextRoundOptions.includes(nextRound) ? nextRound : nextRoundOptions[0];
+  const advances = attendance === "Attended" && result === "Selected" && !!selectedNextRound;
   const save = useMutation({
     mutationFn: () => api<AttemptDetail>(path, {
       method: "PUT",
       body: {
-        revision: attempt.revision, attendance, result: attendance === "Attended" ? result : null, feedback,
-        next_round: attendance === "Attended" && result === "Selected for next round" ? nextRound : null,
+        revision: attempt.revision, attendance, feedback,
+        result: attendance === "Attended" ? (advances ? NEXT_ROUND_RESULT : result) : null,
+        next_round: advances ? selectedNextRound : null,
         rejection_reason: attendance === "Attended" && result === "Rejected" ? reason : null,
       },
     }),
     onSuccess: () => { void refresh(); onClose(); },
   });
   const future = attempt.scheduled_date > todayIST();
-  const nextRoundOptions = Array.from(new Set([
-    ...attempt.next_round_options, ...(attempt.next_round ? [attempt.next_round] : []),
-  ]));
   if (deleting) {
     return (
       <DeleteConfirmation path={path} revision={attempt.revision} label="Delete interview"
@@ -232,17 +264,14 @@ function AttemptForm({ attempt, path, onClose, reload }: Close & {
       {attendance === "Attended" && (
         <Field label="Result">
           <Select value={result} onChange={(event) => setResult(event.target.value as Result)}>
-            {RESULTS.map((value) => (
-              <option key={value} disabled={value === "Selected for next round" && !nextRoundOptions.length}>{value}</option>
-            ))}
+            {RESULTS.map((value) => <option key={value}>{value}</option>)}
           </Select>
         </Field>
       )}
-      {attendance === "Attended" && result === "Selected for next round" && (
+      {advances && (
         <Field label="Next round">
-          <Select required value={nextRound} onChange={(event) => setNextRound(event.target.value)}>
-            <option value="">Select the next round</option>
-            {nextRoundOptions.map((value) => <option key={value}>{value}</option>)}
+          <Select required value={selectedNextRound} onChange={(event) => setNextRound(event.target.value)}>
+            {nextRoundOptions.map((value) => <option key={value} value={value}>{roundLabel(value, catalog.data)}</option>)}
           </Select>
         </Field>
       )}

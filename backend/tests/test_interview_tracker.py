@@ -202,12 +202,58 @@ def test_postponed_attempt_and_tr2_waiting_preserve_history(client):
     assert audit[-1]["changes"]["next_round"] == {"from": None, "to": "TR2"}
 
 
+def test_new_applications_start_at_the_first_round_and_follow_each_step(client):
+    student(client)
+    student(client, "S2", "Zara Rao")
+    drive(client)
+    schedule(client, round_name="MR", status=409)
+    schedule(client, round_name="TR2", status=409)
+    assert not daily(client)["items"]
+    assert [row["schedulable_rounds"] for row in call(client, "GET", "/drives/J1/candidates")["items"]] == [["TR1"], ["TR1"]]
+    schedule(client)
+    tr1 = daily(client, round="TR1")["items"][0]
+    path = "/applications/" + tr1["application_id"] + "/attempts/" + tr1["id"]
+    detail = call(client, "GET", path)
+    assert detail["next_round_options"] == ["TR2"]
+    call(client, "PUT", path, {
+        "revision": detail["revision"], "attendance": "Attended", "result": "Selected for next round", "next_round": "MR",
+    }, status=422)
+    update(client, tr1, attendance="Attended", result="Selected for next round", next_round="TR2")
+    schedule(client, round_name="MR", status=409)
+    schedule(client, sids=["S1", "S2"], round_name="TR2", status=409)
+    assert daily(client)["totals"]["attempts"] == 1
+    schedule(client, round_name="TR2")
+    schedule(client, round_name="MR", status=409)
+    tr2 = daily(client, round="TR2")["items"][0]
+    update(client, tr2, attendance="Attended", result="Selected for next round", next_round="MR")
+    schedule(client, round_name="MR")
+    assert [group["round"] for group in daily(client)["groups"]] == ["TR1", "TR2", "MR"]
+
+
+def test_a_saved_skip_needs_correction_before_scheduling(client):
+    student(client)
+    drive(client)
+    schedule(client)
+    tr1 = daily(client)["items"][0]
+    update(client, tr1, attendance="Attended", result="Selected for next round", next_round="TR2")
+    client.db.interview_applications.update_one(
+        {"_id": tr1["application_id"]}, {"$set": {"attempts.0.next_round": "MR"}},
+    )
+    assert call(client, "GET", "/drives/J1/candidates")["items"][0]["schedulable_rounds"] == []
+    schedule(client, round_name="MR", status=409)
+    update(client, tr1, attendance="Attended", result="Selected for next round", next_round="TR2")
+    schedule(client, round_name="TR2")
+
+
 def test_completed_tr2_cannot_be_scheduled_again_after_mr(client):
     student(client)
     drive(client)
     candidates_path = "/drives/J1/candidates"
-    assert call(client, "GET", candidates_path)["items"][0]["schedulable_rounds"] == ["TR1", "TR2", "MR"]
+    assert call(client, "GET", candidates_path)["items"][0]["schedulable_rounds"] == ["TR1"]
     schedule(client, round_name="TR4", status=422)
+    schedule(client, date=YESTERDAY)
+    tr1 = daily(client, scheduled_date=YESTERDAY)["items"][0]
+    update(client, tr1, attendance="Attended", result="Selected for next round", next_round="TR2")
     schedule(client, round_name="TR2")
     tr2 = daily(client)["items"][0]
     result = update(client, tr2, attendance="Attended", result="Selected for next round", next_round="MR")
@@ -227,11 +273,11 @@ def test_completed_tr2_cannot_be_scheduled_again_after_mr(client):
 
     # Old next-round values entered before validation cannot book a previously completed TR2.
     client.db.interview_applications.update_one({"_id": mr["application_id"]}, {"$set": {
-        "attempts.1.attendance": "Attended", "attempts.1.result": "Selected for next round", "attempts.1.next_round": "TR-2",
+        "attempts.2.attendance": "Attended", "attempts.2.result": "Selected for next round", "attempts.2.next_round": "TR-2",
     }})
     schedule(client, round_name="TR2", status=409)
     assert len(daily(client, round="TR2")["items"]) == 1
-    legacy_attempt = client.db.interview_applications.find_one({"_id": mr["application_id"]})["attempts"][0]
+    legacy_attempt = client.db.interview_applications.find_one({"_id": mr["application_id"]})["attempts"][1]
     legacy_attempt.update(
         id="legacy-repeat-tr2", scheduled_date="2026-12-12", attendance="Scheduled", result=None, next_round=None,
     )
@@ -331,7 +377,8 @@ def test_validation_and_stale_revisions_leave_records_consistent(client):
     future_path = "/applications/" + future["application_id"] + "/attempts/" + future["id"]
     call(client, "PUT", future_path, {"revision": call(client, "GET", future_path)["revision"], "attendance": "Attended"}, status=422)
     update(client, row, attendance="Attended", result="Rejected")
-    assert call(client, "GET", "/funnel")["items"][0]["current_round"] == "TR2"
+    assert call(client, "GET", "/funnel")["items"] == []
+    assert daily(client, scheduled_date="2026-12-11")["items"] == []
 
 
 def test_team_sign_in_and_read_only_review(client):
@@ -494,3 +541,205 @@ def test_delete_student_removes_job_candidates_and_interviews_in_every_drive(cli
         assert client.get(f"/api/v1/jobs/{jid}/candidates").json()["items"] == []
     for sid in ("S1", "S2"):
         call(client, "GET", f"/students/{sid}", status=404)
+
+
+def grid_edit(app, rounds=None, **changes):
+    return {
+        "application_id": app["id"], "revision": app["revision"],
+        "rounds": [{"attempt_id": app["rounds"][label]["id"], "status": status}
+                   for label, status in (rounds or {}).items()], **changes,
+    }
+
+
+def test_application_grid_updates_rounds_and_outcomes_together(client):
+    student(client)
+    student(client, "S2", "Zara Rao")
+    client.db.students.update_one({"_id": "S1"}, {"$set": {"mobile": "9000000001"}})
+    drive(client)
+    schedule(client, date=YESTERDAY)
+    update(client, daily(client, scheduled_date=YESTERDAY)["items"][0], attendance="Postponed")
+    schedule(client, sids=["S1", "S2"])
+    tr1 = next(row for row in daily(client)["items"] if row["student_id"] == "S1")
+    update(client, tr1, attendance="Attended", result="Selected for next round", next_round="TR2")
+    schedule(client, round_name="TR2")
+    path = "/drives/J1/applications"
+    current, other = call(client, "GET", "/drives/J1", headers=client.reviewer)["applications"]
+    assert current["student_id"] == "S1" and current["mobile"] == "9000000001"
+    assert list(current["rounds"]) == ["TR1", "TR2"]
+    assert current["rounds"]["TR1"]["id"] == tr1["id"]
+    payload = {"items": [
+        grid_edit(current, {"TR1": "On hold", "TR2": "Selected"}, final_outcome="Hired"),
+        grid_edit(other, {"TR1": "Rejected"}),
+    ]}
+    call(client, "PUT", path, payload, headers=client.reviewer, status=403)
+    assert [r["status"] for r in call(client, "PUT", path, payload)["items"]] == [200, 200]
+    summary = call(client, "GET", "/drives/J1")
+    assert (summary["hired"], summary["not_hired"]) == (1, 1)
+    assert summary["applications"][0]["revision"] == current["revision"] + 1
+    assert summary["applications"][0]["rounds"]["TR2"]["next_round"] == "MR"
+    assert daily(client, round="TR1")["totals"]["results"]["Rejected"] == 1
+    assert call(client, "GET", "/funnel")["active_applications"] == 0
+    history = call(client, "GET", "/students/S1")["applications"][0]
+    assert [a["attendance"] for a in history["attempts"]] == ["Attended", "Attended", "Postponed"]
+    assert history["outcome_history"][-1]["by"] == COORDINATOR
+    audit = call(client, "GET", f"/applications/{current['id']}/attempts/{tr1['id']}")["audit"]
+    assert audit[-1]["by"] == COORDINATOR and audit[-1]["changes"]["result"]["to"] == "On hold"
+
+
+def test_application_grid_preserves_valid_rows_and_rejects_stale_or_inconsistent_updates(client):
+    student(client)
+    student(client, "S2", "Zara Rao")
+    drive(client)
+    drive(client, "J2")
+    schedule(client, date=YESTERDAY)
+    old = daily(client, scheduled_date=YESTERDAY)["items"][0]
+    update(client, old, attendance="Postponed")
+    schedule(client, sids=["S1", "S2"])
+    schedule(client, "J2")
+    path = "/drives/J1/applications"
+    current, other = call(client, "GET", "/drives/J1")["applications"]
+    unrelated = call(client, "GET", "/drives/J2")["applications"][0]
+    results = call(client, "PUT", path, {"items": [
+        grid_edit(current, {"TR1": "Rejected"}, final_outcome="Hired"),
+        grid_edit(other, {"TR1": "On hold"}),
+        grid_edit(unrelated, {"TR1": "Cancelled"}),
+    ]})["items"]
+    assert [r["status"] for r in results] == [422, 200, 404]
+    after = call(client, "GET", "/drives/J1")["applications"]
+    assert after[0]["revision"] == current["revision"] and after[0]["rounds"]["TR1"]["attendance"] == "Scheduled"
+    assert after[1]["rounds"]["TR1"]["result"] == "On hold"
+    assert call(client, "GET", "/drives/J2")["applications"][0]["rounds"]["TR1"]["attendance"] == "Scheduled"
+    invalid = grid_edit(current, rounds={"TR1": "Selected"})
+    invalid["rounds"][0]["attempt_id"] = old["id"]
+    assert call(client, "PUT", path, {"items": [invalid]})["items"][0]["status"] == 422
+    assert call(client, "PUT", path, {"items": [grid_edit(current, {"TR1": "Selected"})]})["items"][0]["status"] == 200
+    assert call(client, "PUT", path, {"items": [grid_edit(current, {"TR1": "Cancelled"})]})["items"][0]["status"] == 409
+    assert call(client, "GET", "/funnel")["statuses"] == {"Awaiting scheduling": 1, "On hold": 1, "Scheduled": 1}
+
+
+def test_application_grid_keeps_final_round_selection_and_logs_outcome_corrections(client):
+    student(client)
+    drive(client)
+    call(client, "PUT", "/drives/J1/round-sequence", {"rounds": ["MR"]})
+    schedule(client, round_name="MR")
+    app = call(client, "GET", "/drives/J1")["applications"][0]
+    path = "/drives/J1/applications"
+    assert call(client, "PUT", path, {"items": [
+        grid_edit(app, {"MR": "Selected"}, final_outcome="Hired"),
+    ]})["items"][0]["status"] == 200
+    hired = call(client, "GET", "/drives/J1")["applications"][0]
+    assert hired["rounds"]["MR"]["result"] == "Selected" and hired["rounds"]["MR"]["next_round"] is None
+    assert call(client, "PUT", path, {"items": [grid_edit(hired, {"MR": "Rejected"})]})["items"][0]["status"] == 200
+    rejected = call(client, "GET", "/drives/J1")["applications"][0]
+    assert rejected["final_outcome"] == "Not hired" and rejected["decision"] is None
+    assert call(client, "PUT", path, {"items": [grid_edit(rejected, {"MR": "Selected"})]})["items"][0]["status"] == 200
+    student_app = call(client, "GET", "/students/S1")["applications"][0]
+    assert student_app["final_outcome"] == "Pending" and student_app["decision"] is None
+    assert [(event["from"], event["outcome"]) for event in student_app["outcome_history"]] == [
+        ("Pending", "Hired"), ("Hired", "Not hired"),
+    ]
+    assert call(client, "GET", "/funnel")["statuses"] == {"Awaiting follow-up": 1}
+
+
+@pytest.mark.parametrize("already_rejected", [False, True])
+def test_rejection_clears_only_later_rounds_and_reverses_hire(client, already_rejected):
+    student(client)
+    drive(client)
+    path = "/drives/J1"
+    call(client, "PUT", path + "/round-sequence", {"rounds": ["HR", "TR1", "FINAL"]})
+    schedule(client, round_name="HR", date=YESTERDAY)
+    update(client, daily(client, round="HR", scheduled_date=YESTERDAY)["items"][0], attendance="Attended",
+           result="Selected for next round", next_round="TR1")
+    schedule(client, date=YESTERDAY)
+    tr1 = daily(client, round="TR1", scheduled_date=YESTERDAY)["items"][0]
+    update(client, tr1, attendance="Attended", result="Selected for next round", next_round="FINAL")
+    schedule(client, round_name="FINAL", date=YESTERDAY)
+    update(client, daily(client, round="FINAL", scheduled_date=YESTERDAY)["items"][0], attendance="Postponed")
+    schedule(client, round_name="FINAL")
+    update(client, daily(client, round="FINAL", scheduled_date=TODAY)["items"][0], attendance="Attended", result="Selected")
+    outcome(client, call(client, "GET", path)["applications"][0], "Hired")
+
+    app = call(client, "GET", path)["applications"][0]
+    if already_rejected:
+        client.db.interview_applications.update_one({"_id": app["id"], "attempts.id": tr1["id"]}, {
+            "$set": {"attempts.$.result": "Rejected", "attempts.$.next_round": None},
+        })
+    # A later edit cannot reactivate a round cleared by the rejection in this batch.
+    payload = {"items": [grid_edit(app, {"FINAL": "Cancelled", "TR1": "Rejected"})]}
+    assert call(client, "PUT", path + "/applications", payload)["items"][0]["status"] == 200
+    assert call(client, "PUT", path + "/applications", payload)["items"][0]["status"] == 409
+    report = call(client, "GET", path)
+    assert (report["hired"], report["not_hired"], report["remaining_openings"]) == (0, 1, 3)
+    updated = report["applications"][0]
+    assert updated["current_round"] == "TR1" and updated["final_outcome"] == "Not hired"
+    assert list(updated["rounds"]) == ["HR", "TR1"]
+    assert updated["rounds"]["TR1"]["result"] == "Rejected"
+    assert not daily(client, round="FINAL")["items"]
+    assert not daily(client, scheduled_date=TODAY)["items"]
+    profile = call(client, "GET", "/students/S1")["applications"][0]
+    assert [attempt["round"] for attempt in profile["attempts"]] == ["TR1", "HR"]
+    assert profile["outcome_history"][-1]["from"] == "Hired"
+    assert profile["outcome_history"][-1]["outcome"] == "Not hired"
+    detail = call(client, "GET", f"/applications/{app['id']}/attempts/{tr1['id']}")
+    assert detail["audit"][-1]["changes"]["later_rounds"] == {"from": "Final Round", "to": "Cleared"}
+    archive = client.db.interview_applications.find_one({"_id": app["id"]})["cleared_attempts"]
+    assert [attempt["attendance"] for attempt in archive[0]["attempts"]] == ["Postponed", "Attended"]
+    assert archive[0]["attempts"][-1]["result"] == "Selected"
+
+    update(client, tr1, attendance="Attended", result="Selected for next round", next_round="FINAL")
+    assert call(client, "GET", "/funnel")["statuses"] == {"Awaiting scheduling": 1}
+    schedule(client, round_name="FINAL")
+    assert len(daily(client, round="FINAL")["items"]) == 1
+
+
+def test_drive_specific_round_order_drives_scheduling_grid_and_reports(client):
+    student(client)
+    drive(client)
+    drive(client, "J2")
+    options = call(client, "GET", "/round-options")
+    assert len(options) == 16
+    assert {"id": "BEHAVIORAL", "label": "Behavioral / Culture Fit Round"} in options
+    assert call(client, "GET", "/drives/J2")["rounds"] == ["TR1", "TR2", "MR"]
+    path = "/drives/J1/round-sequence"
+    sequence = {"rounds": ["Assessment", "HR Round", "Technical Round 1", "Final Round"]}
+    call(client, "PUT", path, sequence, headers=client.reviewer, status=403)
+    call(client, "PUT", path, {"rounds": ["TR1", "Technical Round 1"]}, status=422)
+    call(client, "PUT", path, {"rounds": ["Made Up Round"]}, status=422)
+    assert call(client, "PUT", path, sequence)["rounds"] == ["ASSESSMENT", "HR", "TR1", "FINAL"]
+    assert call(client, "GET", "/drives/J2/candidates")["items"][0]["schedulable_rounds"] == ["TR1"]
+    assert call(client, "GET", "/drives/J1/candidates")["items"][0]["schedulable_rounds"] == ["ASSESSMENT"]
+    schedule(client, round_name="MR", status=422)
+    schedule(client, round_name="Assessment")
+    app = call(client, "GET", "/drives/J1")["applications"][0]
+    grid = "/drives/J1/applications"
+    assert call(client, "PUT", grid, {"items": [grid_edit(app, {"ASSESSMENT": "Selected"})]})["items"][0]["status"] == 200
+    candidate = call(client, "GET", "/drives/J1/candidates")["items"][0]
+    assert candidate["schedulable_rounds"] == ["HR"]
+    schedule(client, round_name="Technical Round 1", status=409)
+    schedule(client, round_name="HR Round")
+    hr = daily(client, round="HR Round")["items"][0]
+    assert hr["round_label"] == "HR Round"
+    updated = update(client, hr, attendance="Attended", result="Selected for next round", next_round="Technical Round 1")
+    assert updated["next_round_options"] == ["TR1"]
+    assert updated["next_round_label"] == "Technical Round 1"
+    schedule(client, round_name="TR1")
+    assert [group["round"] for group in call(client, "GET", "/drives/J1/rounds")["groups"]] == ["ASSESSMENT", "HR", "TR1"]
+
+
+def test_round_configuration_protects_interview_history_and_pending_next_rounds(client):
+    student(client)
+    drive(client)
+    path = "/drives/J1/round-sequence"
+    call(client, "PUT", path, {"rounds": ["TR1", "HR", "TR2", "MR"]})
+    schedule(client)
+    row = daily(client)["items"][0]
+    update(client, row, attendance="Attended", result="Selected for next round", next_round="HR")
+    call(client, "PUT", path, {"rounds": ["HR", "TR2", "MR"]}, status=409)
+    call(client, "PUT", path, {"rounds": ["TR1", "TR2", "MR"]}, status=409)
+    call(client, "PUT", path, {"rounds": ["HR", "TR1", "TR2", "MR"]}, status=409)
+    assert call(client, "PUT", path, {"rounds": ["TR1", "HR", "FINAL"]})["rounds"] == ["TR1", "HR", "FINAL"]
+    schedule(client, round_name="HR")
+    call(client, "PUT", path, {"rounds": ["HR", "TR1", "FINAL"]}, status=409)
+    assert call(client, "GET", "/drives/J1")["rounds"] == ["TR1", "HR", "FINAL"]
+    call(client, "DELETE", "/drives/J1", params={"confirm": True}, headers=client.admin)
+    assert call(client, "GET", "/drives/J1")["rounds"] == ["TR1", "TR2", "MR"]

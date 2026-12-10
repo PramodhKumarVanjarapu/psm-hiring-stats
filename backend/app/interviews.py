@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
+from collections.abc import Sequence
 from datetime import date, timedelta, timezone
 from uuid import uuid4
 
@@ -13,9 +14,33 @@ from .service import write_lock
 
 IST = timezone(timedelta(hours=5, minutes=30))
 ATTENDANCE = ("Scheduled", "Attended", "No-show", "Postponed", "Cancelled", "Attendance unrecorded")
-RESULTS = ("Result pending", "Selected for next round", "On hold", "Rejected")
+RESULTS = ("Result pending", "Selected for next round", "Selected", "On hold", "Rejected")
 OUTCOMES = ("Pending", "Hired", "Not hired")
-INTERVIEW_ROUNDS = ("TR1", "TR2", "MR")
+DEFAULT_ROUNDS = ("TR1", "TR2", "MR")
+ROUND_OPTIONS = {
+    "RESUME_SHORTLISTING": "Resume Shortlisting",
+    "SCREENING": "Screening Round",
+    "ASSESSMENT": "Assessment",
+    "ASSIGNMENT1": "Assignment Round 1",
+    "ASSIGNMENT2": "Assignment Round 2",
+    "ASSIGNMENT3": "Assignment Round 3",
+    "GROUP_DISCUSSION": "Group Discussion",
+    "TR1": "Technical Round 1",
+    "TR2": "Technical Round 2",
+    "TR3": "Technical Round 3",
+    "MR": "Managerial Round",
+    "HR": "HR Round",
+    "BEHAVIORAL": "Behavioral / Culture Fit Round",
+    "CLIENT": "Client Round",
+    "LEADERSHIP": "Leadership Round",
+    "FINAL": "Final Round",
+}
+ROUND_ALIASES = {
+    re.sub(r"[\s_-]+", "", value.upper()): identifier
+    for identifier, label in ROUND_OPTIONS.items() for value in (identifier, label)
+}
+ROUND_ALIASES.update({"TRROUND1": "TR1", "TRROUND2": "TR2", "TRROUND3": "TR3", "MRROUND": "MR",
+                      "MANAGERROUND": "MR", "ASSESSMENTROUND": "ASSESSMENT"})
 ATTEMPT_FIELDS = ("attendance", "result", "next_round", "feedback", "rejection_reason")
 
 
@@ -32,7 +57,15 @@ def today_ist() -> date:
 def round_key(value: str) -> str:
     label = job_key(value)
     compact = re.sub(r"[\s_-]+", "", label)
-    return compact if compact in INTERVIEW_ROUNDS else label
+    return ROUND_ALIASES.get(compact, label)
+
+
+def _rounds(settings: dict) -> Sequence[str]:
+    return settings.get("rounds", DEFAULT_ROUNDS)
+
+
+def _drive_rounds(db, jid: str) -> Sequence[str]:
+    return _rounds(db.interview_drives.find_one({"_id": jid}, {"rounds": 1}) or {})
 
 
 def _get(collection, identifier: str, label: str) -> dict:
@@ -63,14 +96,20 @@ def _student_aliases(students) -> dict[str, str]:
             for sid in [student["_id"], *student.get("merged_from", [])]}
 
 
-def _applications_by_student(db, jid: str, aliases: dict[str, str], projection=None) -> dict:
+def _primary_applications(documents, aliases: dict[str, str]) -> dict:
     existing = {}
-    match = {"job_id": jid, "student_id": {"$in": list(aliases)}}
-    for doc in db.interview_applications.find(match, projection).sort("_id", 1):
-        sid = aliases[doc["student_id"]]
-        if sid not in existing or doc["student_id"] == sid:
+    for doc in documents:
+        sid = aliases.get(doc["student_id"], doc["student_id"])
+        previous = existing.get(sid)
+        rank = (doc["student_id"] != sid, doc["_id"])
+        if previous is None or rank < (previous["student_id"] != sid, previous["_id"]):
             existing[sid] = doc
     return existing
+
+
+def _applications_by_student(db, jid: str, aliases: dict[str, str], projection=None) -> dict:
+    match = {"job_id": jid, "student_id": {"$in": list(aliases)}}
+    return _primary_applications(db.interview_applications.find(match, projection), aliases)
 
 
 def students(db, q: str, limit: int, skip: int, jid: str | None = None) -> dict:
@@ -88,8 +127,9 @@ def students(db, q: str, limit: int, skip: int, jid: str | None = None) -> dict:
     items = [_student_row(s) for s in records]
     if jid is not None:
         applications = _applications_by_student(db, jid, _student_aliases(records), {"attempts.audit": 0})
+        rounds = _drive_rounds(db, jid)
         for item in items:
-            item["schedulable_rounds"] = _schedulable_rounds(applications.get(item["student_id"]))
+            item["schedulable_rounds"] = _schedulable_rounds(applications.get(item["student_id"]), rounds)
     return {"total": db.students.count_documents(flt), "items": items}
 
 
@@ -99,6 +139,36 @@ def save_drive(db, jid: str, values: dict) -> dict:
         _get(db.jobs, jid, "Job")
         db.interview_drives.update_one({"_id": jid}, {"$set": values, "$setOnInsert": {"job_id": jid}}, upsert=True)
         return drives(db, jid)[0]
+
+
+def configure_rounds(db, jid: str, proposed: list[str]) -> dict:
+    jid = job_key(jid)
+    rounds = [round_key(label) for label in proposed]
+    if not rounds or any(label not in ROUND_OPTIONS for label in rounds):
+        raise TrackerError(422, "Choose rounds from the standard list.")
+    if len(set(rounds)) != len(rounds):
+        raise TrackerError(422, "Each round can appear only once.")
+    with write_lock(db):
+        _get(db.jobs, jid, "Job")
+        previous = _drive_rounds(db, jid)
+        if list(previous) != rounds:
+            docs = list(db.interview_applications.find({"job_id": jid}, {"attempts.audit": 0}))
+            used = {label for doc in docs for label in _round_attempts(doc)}
+            used_order = [label for label in previous if label in used]
+            if [label for label in rounds if label in used_order] != used_order:
+                raise TrackerError(409, "Keep rounds with interview history in their current relative order.")
+            for doc in docs:
+                existing = _schedulable_rounds(doc, previous)
+                current = _current_attempt(doc, previous)
+                if doc["final_outcome"] != "Pending" or not existing or not current or not current["next_round"]:
+                    continue
+                expected = existing[0]
+                if (expected in previous and expected not in rounds) or existing != _schedulable_rounds(doc, rounds):
+                    raise TrackerError(409, "Keep the next round already selected for a pending application.")
+            db.interview_drives.update_one(
+                {"_id": jid}, {"$set": {"rounds": rounds}, "$setOnInsert": {"job_id": jid}}, upsert=True,
+            )
+    return {"rounds": rounds}
 
 
 def reset_drive(db, jid: str) -> dict:
@@ -120,6 +190,7 @@ def _drive_row(jid: str, job: dict | None, settings: dict, snapshot: dict | None
         "job_id": jid, "company": details.get("company"), "role": details.get("role"),
         "openings": settings.get("openings"), "has_job": job is not None,
         "status": settings.get("status", "Active") if job is not None else "Closed",
+        "rounds": list(_rounds(settings)),
     }
 
 
@@ -159,16 +230,20 @@ def drives(db, jid: str | None = None) -> list[dict]:
     return sorted(records, key=lambda record: ((record["company"] or record["job_id"]).casefold(), record["job_id"]))
 
 
-def _current_attempt(doc: dict) -> dict | None:
+def _round_attempts(doc: dict) -> dict:
+    return {round_key(attempt["round"]): attempt for attempt in doc["attempts"]}
+
+
+def _current_attempt(doc: dict, rounds: Sequence[str]) -> dict | None:
     attempts = doc["attempts"]
     if not attempts:
         return None
     latest = attempts[-1]
-    if round_key(latest["round"]) not in INTERVIEW_ROUNDS:
+    if round_key(latest["round"]) not in rounds:
         return latest
     # Keep older, out-of-order bookings in history without rolling the application backwards.
-    by_round = {round_key(attempt["round"]): attempt for attempt in attempts}
-    return next(by_round[label] for label in reversed(INTERVIEW_ROUNDS) if label in by_round)
+    by_round = _round_attempts(doc)
+    return next(by_round[label] for label in reversed(rounds) if label in by_round)
 
 
 def _attendance(attempt: dict, today: str) -> str:
@@ -194,6 +269,7 @@ def _current(doc: dict, attempt: dict | None, today: str, schedulable_rounds: li
         return round_name, "Awaiting follow-up"
     status = {
         "Result pending": "Awaiting results",
+        "Selected": "Awaiting follow-up",
         "On hold": "On hold",
     }[attempt["result"]]
     return round_name, status
@@ -211,30 +287,30 @@ def _replace(db, doc: dict) -> None:
         raise TrackerError(409, "This application changed. Reload it and try again.")
 
 
-def _next_rounds(attempts: list[dict]) -> list[str]:
+def _remaining_rounds(attempts: list[dict], rounds: Sequence[str]) -> list[str]:
     used = {round_key(attempt["round"]) for attempt in attempts}
-    furthest = max((index for index, label in enumerate(INTERVIEW_ROUNDS) if label in used), default=-1)
-    return list(INTERVIEW_ROUNDS[furthest + 1:])
+    furthest = max((index for index, label in enumerate(rounds) if label in used), default=-1)
+    return list(rounds[furthest + 1:])
 
 
-def _next_round_options(doc: dict, attempt: dict) -> list[str]:
+def _next_round_options(doc: dict, attempt: dict, rounds: Sequence[str]) -> list[str]:
     attempts = doc["attempts"]
-    if attempt is _current_attempt(doc):
-        return _next_rounds(attempts)
+    if attempt is _current_attempt(doc, rounds):
+        return _remaining_rounds(attempts, rounds)[:1]
     index = attempts.index(attempt)
-    options = _next_rounds(attempts[:index + 1])
+    options = _remaining_rounds(attempts[:index + 1], rounds)
     current = round_key(attempt["round"])
     successor = next((round_key(a["round"]) for a in attempts[index + 1:] if round_key(a["round"]) != current), None)
     return [successor] if successor in options else []
 
 
-def _schedulable_rounds(doc: dict | None) -> list[str]:
+def _schedulable_rounds(doc: dict | None, rounds: Sequence[str]) -> list[str]:
     if doc is None:
-        return list(INTERVIEW_ROUNDS)
+        return list(rounds[:1])
     if doc["final_outcome"] != "Pending":
         return []
     attempts = doc["attempts"]
-    current = _current_attempt(doc)
+    current = _current_attempt(doc, rounds)
     attendance = current["attendance"]
     if attendance == "Scheduled":
         return []
@@ -242,10 +318,7 @@ def _schedulable_rounds(doc: dict | None) -> list[str]:
         if current["result"] != "Selected for next round" or not current["next_round"]:
             return []
         expected = round_key(current["next_round"])
-        if expected in INTERVIEW_ROUNDS:
-            return [expected] if expected in _next_rounds(attempts) else []
-        # Continue an older application with a round label that was already saved.
-        return [expected] if all(round_key(a["round"]) != expected for a in attempts) else []
+        return [expected] if expected in _next_round_options(doc, current, rounds) else []
 
     round_name = round_key(current["round"])
     previous = attempts[:attempts.index(current)]
@@ -254,25 +327,33 @@ def _schedulable_rounds(doc: dict | None) -> list[str]:
     return [round_name]
 
 
-def _schedule_check(doc: dict | None, round_name: str, scheduled_date: str) -> bool:
+def _schedule_check(doc: dict | None, round_name: str, scheduled_date: str, rounds: Sequence[str]) -> bool:
     if doc is None:
-        if round_name not in INTERVIEW_ROUNDS:
-            raise TrackerError(422, "Choose TR1, TR2, or MR.")
+        if round_name not in rounds:
+            raise TrackerError(422, "Choose a round configured for this drive.")
+        if round_name != rounds[0]:
+            first = ROUND_OPTIONS.get(rounds[0], rounds[0])
+            raise TrackerError(409, f"Start this application with {first}.")
         return True
     if doc["final_outcome"] != "Pending":
         raise TrackerError(409, "The application is closed.")
-    current = _current_attempt(doc)
+    current = _current_attempt(doc, rounds)
     if (current["attendance"] == "Scheduled" and round_key(current["round"]) == round_name
             and current["scheduled_date"] == scheduled_date):
         return False
-    choices = _schedulable_rounds(doc)
+    choices = _schedulable_rounds(doc, rounds)
     if round_name not in choices:
         if any(round_key(a["round"]) == round_name for a in doc["attempts"]):
             raise TrackerError(409, f"{round_name} already has an interview for this application.")
         if current["attendance"] == "Scheduled":
             raise TrackerError(409, "Record attendance or postpone the existing scheduled attempt first.")
         if choices:
-            raise TrackerError(409, f"Schedule {choices[0]} for this application.")
+            raise TrackerError(409, f"Schedule {ROUND_OPTIONS.get(choices[0], choices[0])} for this application.")
+        if current["result"] == "Selected for next round":
+            options = _next_round_options(doc, current, rounds)
+            if options:
+                label = ROUND_OPTIONS.get(options[0], options[0])
+                raise TrackerError(409, f"Update the interview result to select {label} before scheduling it.")
         raise TrackerError(409, "No round is ready to schedule for this application. Review the latest interview result.")
     if scheduled_date < current["scheduled_date"]:
         raise TrackerError(409, "The new slot must be on or after the previous attempt's date.")
@@ -289,6 +370,7 @@ def _schedule(db, jid: str, student_ids: list[str], round_name: str, scheduled_d
     round_name = round_key(round_name)
     job = _get(db.jobs, jid, "Job")
     settings = db.interview_drives.find_one({"_id": jid}) or {}
+    rounds = _rounds(settings)
     if settings.get("status", "Active") != "Active":
         raise TrackerError(409, "Reopen this drive before scheduling interviews.")
     known = _students_by_id(db, student_ids)
@@ -306,7 +388,7 @@ def _schedule(db, jid: str, student_ids: list[str], round_name: str, scheduled_d
         if sid not in candidates and sid not in existing:
             raise TrackerError(409, f"{sid} is not a candidate for this Job ID.")
         try:
-            requested.append((sid, _schedule_check(existing.get(sid), round_name, scheduled_date)))
+            requested.append((sid, _schedule_check(existing.get(sid), round_name, scheduled_date, rounds)))
         except TrackerError as exc:
             raise TrackerError(exc.status, f"{sid}: {exc}") from exc
 
@@ -335,7 +417,7 @@ def _schedule(db, jid: str, student_ids: list[str], round_name: str, scheduled_d
         except (DuplicateKeyError, TrackerError):
             current = collection.find_one({"_id": doc["_id"]} if doc else {"job_id": jid, "student_id": sid})
             try:
-                committed = current is not None and not _schedule_check(current, round_name, scheduled_date)
+                committed = current is not None and not _schedule_check(current, round_name, scheduled_date, rounds)
             except TrackerError:
                 committed = False
             items.append({"student_id": sid, "status": "Already scheduled" if committed else "Conflict"})
@@ -375,16 +457,19 @@ def delete_attempt(db, application_id: str, attempt_id: str, revision: int) -> d
         _delete_application(db, doc)
     else:
         if doc["decision"] is None:
-            current = _current_attempt(doc)
+            current = _current_attempt(doc, _drive_rounds(db, doc["job_id"]))
             doc["final_outcome"] = "Not hired" if current["result"] == "Rejected" else "Pending"
         _replace(db, doc)
     return {"attempt_id": attempt_id, "application_removed": application_removed}
 
 
 def _view_attempt(attempt: dict, application_id: str, today: str, is_current: bool) -> dict:
+    label = round_key(attempt["round"])
+    next_round = round_key(attempt["next_round"]) if attempt["next_round"] else None
     return {
         **{k: v for k, v in attempt.items() if k != "audit"}, "application_id": application_id,
-        "round": round_key(attempt["round"]), "next_round": round_key(attempt["next_round"]) if attempt["next_round"] else None,
+        "round": label, "round_label": ROUND_OPTIONS.get(label, label),
+        "next_round": next_round, "next_round_label": ROUND_OPTIONS.get(next_round, next_round),
         "display_attendance": _attendance(attempt, today), "is_current": is_current,
     }
 
@@ -392,48 +477,184 @@ def _view_attempt(attempt: dict, application_id: str, today: str, is_current: bo
 def get_attempt(db, application_id: str, attempt_id: str) -> dict:
     doc = _application(db, application_id)
     attempt = _find_attempt(doc, attempt_id)
+    rounds = _drive_rounds(db, doc["job_id"])
     audit = [{**event, "at": as_utc(event["at"])} for event in attempt["audit"]]
     return {
-        **_view_attempt(attempt, doc["_id"], today_ist().isoformat(), attempt is _current_attempt(doc)),
+        **_view_attempt(attempt, doc["_id"], today_ist().isoformat(), attempt is _current_attempt(doc, rounds)),
         "audit": audit, "revision": doc["revision"],
-        "next_round_options": _next_round_options(doc, attempt),
+        "next_round_options": _next_round_options(doc, attempt, rounds),
     }
 
 
-def update_attempt(db, application_id: str, attempt_id: str, revision: int, values: dict, user: dict) -> dict:
-    doc = _application(db, application_id, revision)
-    attempt = _find_attempt(doc, attempt_id)
-    is_current = attempt is _current_attempt(doc)
+def _apply_rejection(doc: dict, attempt: dict, rounds: Sequence[str], user: dict) -> dict:
+    by_round = _round_attempts(doc)
+    round_name = round_key(attempt["round"])
+    if by_round[round_name] is not attempt:
+        return {}
+
+    order = list(dict.fromkeys([*rounds, *by_round]))
+    later = set(order[order.index(round_name) + 1:])
+    cleared = [item for item in doc["attempts"] if round_key(item["round"]) in later]
+    changes = {}
+    if cleared:
+        doc["attempts"] = [item for item in doc["attempts"] if round_key(item["round"]) not in later]
+        doc.setdefault("cleared_attempts", []).append({
+            **_actor(user), "rejected_attempt_id": attempt["id"], "attempts": cleared,
+        })
+        labels = [ROUND_OPTIONS.get(label, label) for label in order if label in later and label in by_round]
+        changes["later_rounds"] = {"from": ", ".join(labels), "to": "Cleared"}
+
+    previous = doc["final_outcome"]
+    if previous != "Not hired":
+        if doc["decision"] or previous == "Hired":
+            _record_outcome(doc, "Not hired", None, user, explicit=False)
+        else:
+            doc["final_outcome"] = "Not hired"
+        changes["final_outcome"] = {"from": previous, "to": "Not hired"}
+    return changes
+
+
+def _edit_attempt(doc: dict, attempt: dict, values: dict, user: dict, today: str, rounds: Sequence[str]) -> bool:
+    values = {field: values[field] for field in ATTEMPT_FIELDS}
+    is_current = attempt is _current_attempt(doc, rounds)
     attendance = values["attendance"]
-    if attendance in ("Attended", "No-show") and attempt["scheduled_date"] > today_ist().isoformat():
+    if attendance == "Attended":
+        values["result"] = values["result"] or "Result pending"
+    elif values["result"]:
+        raise TrackerError(422, "Only attended interviews can have a result.")
+    if (values["result"] == "Selected for next round") != bool(values["next_round"]):
+        raise TrackerError(422, "Enter the next round only when selecting a student for it.")
+    if values["rejection_reason"] and values["result"] != "Rejected":
+        raise TrackerError(422, "Enter a rejection reason only for a rejected result.")
+    values["feedback"] = values["feedback"] or None
+    values["rejection_reason"] = values["rejection_reason"] or None
+    if attendance in ("Attended", "No-show") and attempt["scheduled_date"] > today:
         raise TrackerError(422, "Attendance can be recorded on or after the scheduled date.")
     if not is_current and attendance == "Scheduled" and attempt["attendance"] != "Scheduled":
         raise TrackerError(422, "A previous attempt cannot be set back to Scheduled.")
     if values["next_round"]:
         next_round = round_key(values["next_round"])
         already_recorded = attempt["next_round"] and next_round == round_key(attempt["next_round"])
-        if not already_recorded and next_round not in _next_round_options(doc, attempt):
-            raise TrackerError(422, f"{next_round} is not available as the next round for this interview.")
+        if not already_recorded and next_round not in _next_round_options(doc, attempt, rounds):
+            label = ROUND_OPTIONS.get(next_round, next_round)
+            raise TrackerError(422, f"{label} is not available as the next round for this interview.")
         values["next_round"] = next_round
     changes = {k: {"from": attempt[k], "to": v} for k, v in values.items() if v != attempt[k]}
-    if changes:
-        attempt.update(values)
-        if is_current and doc["decision"] is None:
-            outcome = "Not hired" if attempt["result"] == "Rejected" else "Pending"
-            if outcome != doc["final_outcome"]:
-                changes["final_outcome"] = {"from": doc["final_outcome"], "to": outcome}
-                doc["final_outcome"] = outcome
-        attempt["audit"].append({**_actor(user), "changes": changes})
-        _replace(db, doc)
+    attempt.update(values)
+    if attempt["result"] == "Rejected":
+        changes.update(_apply_rejection(doc, attempt, rounds, user))
+    elif changes and is_current and doc["decision"] is None and doc["final_outcome"] != "Pending":
+        changes["final_outcome"] = {"from": doc["final_outcome"], "to": "Pending"}
+        doc["final_outcome"] = "Pending"
+    if not changes:
+        return False
+    attempt["audit"].append({**_actor(user), "changes": changes})
+    return True
+
+
+def update_attempt(db, application_id: str, attempt_id: str, revision: int, values: dict, user: dict) -> dict:
+    with write_lock(db):
+        doc = _application(db, application_id, revision)
+        attempt = _find_attempt(doc, attempt_id)
+        rounds = _drive_rounds(db, doc["job_id"])
+        if _edit_attempt(doc, attempt, values, user, today_ist().isoformat(), rounds):
+            _replace(db, doc)
     return get_attempt(db, application_id, attempt_id)
+
+
+def _round_status_edit(doc: dict, attempt: dict, status: str, rounds: Sequence[str]) -> dict:
+    next_round = None
+    if status in ("Selected", "Rejected", "Result pending", "On hold"):
+        attendance, result = "Attended", status
+        if status == "Selected":
+            options = _next_round_options(doc, attempt, rounds)
+            next_round = options[0] if options else None
+            if next_round:
+                result = "Selected for next round"
+    else:
+        attendance, result = status, None
+    return {
+        "attendance": attendance, "result": result, "next_round": next_round,
+        "feedback": attempt["feedback"], "rejection_reason": attempt["rejection_reason"] if result == "Rejected" else None,
+    }
+
+
+def _record_outcome(doc: dict, outcome: str, note: str | None, user: dict, *, explicit: bool = True) -> None:
+    history = doc.setdefault("outcome_history", [])
+    if not history and doc["decision"]:
+        history.append({"from": "Pending", **doc["decision"]})
+    decision = {**_actor(user), "outcome": outcome, "note": note}
+    history.append({**decision, "from": doc["final_outcome"]})
+    doc["final_outcome"] = outcome
+    doc["decision"] = decision if explicit and outcome != "Pending" else None
+
+
+def update_application_grid(db, jid: str, rows: list[dict], user: dict) -> dict:
+    with write_lock(db):
+        return _update_application_grid(db, job_key(jid), rows, user)
+
+
+def _update_application_grid(db, jid: str, rows: list[dict], user: dict) -> dict:
+    ids = [row["application_id"] for row in rows]
+    if len(set(ids)) != len(ids):
+        raise TrackerError(422, "Submit each application once.")
+    docs = {doc["_id"]: doc for doc in db.interview_applications.find({
+        "_id": {"$in": ids}, "job_id": jid,
+    })}
+    rounds = _drive_rounds(db, jid)
+    today = today_ist().isoformat()
+    results = []
+    for edit in rows:
+        application_id = edit["application_id"]
+        result = {"application_id": application_id}
+        try:
+            doc = docs.get(application_id)
+            if doc is None:
+                raise TrackerError(404, "Application not found for this job.")
+            if edit["revision"] != doc["revision"]:
+                raise TrackerError(409, "This application changed. Reload the row before editing it again.")
+            by_round = _round_attempts(doc)
+            ids = {attempt["id"] for attempt in by_round.values()}
+            attempt_ids = [change["attempt_id"] for change in edit["rounds"]]
+            if len(set(attempt_ids)) != len(attempt_ids):
+                raise TrackerError(422, "Submit each round once.")
+            changes_by_id = {change["attempt_id"]: change["status"] for change in edit["rounds"]}
+            if changes_by_id.keys() - ids:
+                raise TrackerError(422, "Only the latest scheduled attempt for each round can be edited here.")
+            order = dict.fromkeys([*rounds, *by_round])
+            changed = False
+            for label in order:
+                attempt = by_round.get(label)
+                if attempt is None or attempt["id"] not in changes_by_id:
+                    continue
+                status = changes_by_id[attempt["id"]]
+                values = _round_status_edit(doc, attempt, status, rounds)
+                changed = _edit_attempt(doc, attempt, values, user, today, rounds) or changed
+                if status == "Rejected":
+                    break
+            outcome = edit["final_outcome"]
+            current = _current_attempt(doc, rounds)
+            if outcome is not None and outcome != doc["final_outcome"]:
+                if current and current["result"] == "Rejected" and outcome in ("Hired", "Pending"):
+                    raise TrackerError(422, "Update the latest rejected round before changing the final status.")
+                if outcome == "Pending" and current is None:
+                    raise TrackerError(422, "A pending application needs a scheduled interview.")
+                _record_outcome(doc, outcome, None, user)
+                changed = True
+            if changed:
+                _replace(db, doc)
+            result["status"] = 200
+        except TrackerError as exc:
+            result.update(status=exc.status, error=str(exc))
+        results.append(result)
+    return {"items": results}
 
 
 def set_outcome(db, application_id: str, revision: int, outcome: str, note: str | None, user: dict) -> dict:
     doc = _application(db, application_id, revision)
     if doc["final_outcome"] != "Pending":
         raise TrackerError(409, "The application already has a final outcome.")
-    doc["final_outcome"] = outcome
-    doc["decision"] = {**_actor(user), "outcome": outcome, "note": note}
+    _record_outcome(doc, outcome, note, user)
     _replace(db, doc)
     return {"application_id": application_id, "final_outcome": outcome}
 
@@ -451,21 +672,24 @@ def _related(db, docs: list[dict]) -> tuple[dict, dict]:
     return students, drives
 
 
-def _application_rows(db, flt: dict, history: bool = False) -> list[dict]:
-    docs = list(db.interview_applications.find(flt, {"attempts.audit": 0}))
+def _application_rows(db, flt: dict, history: bool = False, *, include_rounds: bool = False) -> list[dict]:
+    docs = list(db.interview_applications.find(flt, {"attempts.audit": 0, "cleared_attempts": 0}))
     students, drives = _related(db, docs)
+    if include_rounds:
+        docs = _primary_applications(docs, {sid: student["_id"] for sid, student in students.items()}).values()
     today = today_ist().isoformat()
     rows = []
     for doc in docs:
-        student = _student_row(students.get(doc["student_id"], {"_id": doc["student_id"]}))
+        student = students.get(doc["student_id"], {"_id": doc["student_id"]})
         drive = drives[doc["job_id"]]
-        current = _current_attempt(doc)
-        schedulable = _schedulable_rounds(doc)
+        current = _current_attempt(doc, drive["rounds"])
+        schedulable = _schedulable_rounds(doc, drive["rounds"])
         round_name, status = _current(doc, current, today, schedulable)
         decision = doc["decision"]
         row = {
-            **student, "id": doc["_id"], "job_id": doc["job_id"], "company": drive.get("company"),
+            **_student_row(student), "id": doc["_id"], "job_id": doc["job_id"], "company": drive.get("company"),
             "role": drive.get("role"), "drive_status": drive["status"], "current_round": round_name,
+            "current_round_label": ROUND_OPTIONS.get(round_name, round_name),
             "current_status": status, "final_outcome": doc["final_outcome"], "revision": doc["revision"],
             "schedulable_rounds": schedulable if drive["status"] == "Active" else [],
             "current_attempt": _view_attempt(current, doc["_id"], today, True) if current else None,
@@ -473,6 +697,15 @@ def _application_rows(db, flt: dict, history: bool = False) -> list[dict]:
         }
         if history:
             row["attempts"] = [_view_attempt(a, doc["_id"], today, a is current) for a in reversed(doc["attempts"])]
+            row["outcome_history"] = [
+                {**event, "at": as_utc(event["at"])} for event in doc.get("outcome_history", [])
+            ]
+        if include_rounds:
+            row["mobile"] = student.get("mobile")
+            row["rounds"] = {
+                label: _view_attempt(attempt, doc["_id"], today, attempt is current)
+                for label, attempt in _round_attempts(doc).items()
+            }
         rows.append(row)
     return sorted(rows, key=lambda r: ((r["company"] or r["job_id"]).casefold(), r["job_id"],
                                        r["name"].casefold(), r["student_id"]))
@@ -494,7 +727,7 @@ def drive_profile(db, jid: str) -> dict:
     if not records:
         raise TrackerError(404, "Hiring drive not found.")
     drive = records[0]
-    return {**drive, "applications": _application_rows(db, {"job_id": drive["job_id"]})}
+    return {**drive, "applications": _application_rows(db, {"job_id": drive["job_id"]}, include_rounds=True)}
 
 
 def active_funnel(db) -> dict:
@@ -522,7 +755,7 @@ def attempt_report(db, scheduled_date: str | None, jid: str | None, company: str
     if scheduled_date:
         flt["attempts.scheduled_date"] = scheduled_date
     today = today_ist().isoformat()
-    docs = list(db.interview_applications.find(flt, {"attempts.audit": 0}))
+    docs = list(db.interview_applications.find(flt, {"attempts.audit": 0, "cleared_attempts": 0}))
     students, drives = _related(db, docs)
     items = []
     groups: dict[tuple, list] = {}
@@ -532,7 +765,7 @@ def attempt_report(db, scheduled_date: str | None, jid: str | None, company: str
     for doc in docs:
         student = _student_row(students.get(doc["student_id"], {"_id": doc["student_id"]}))
         drive = drives[doc["job_id"]]
-        current = _current_attempt(doc)
+        current = _current_attempt(doc, drive["rounds"])
         for attempt in doc["attempts"]:
             if scheduled_date and attempt["scheduled_date"] != scheduled_date:
                 continue
@@ -550,10 +783,17 @@ def attempt_report(db, scheduled_date: str | None, jid: str | None, company: str
             }
             groups.setdefault((drive["job_id"], item["round"]), []).append(item)
             items.append(item)
+    order = {key: {label: index for index, label in enumerate(drive["rounds"])} for key, drive in drives.items()}
+
+    def round_order(jid: str, label: str):
+        return (order[jid].get(label, len(order[jid])), label)
+
     summaries = [
-        {"job_id": jid, "round": round_name, "company": group[0]["company"], **_counts(group)}
-        for (jid, round_name), group in sorted(groups.items())
+        {"job_id": jid, "round": round_name, "round_label": group[0]["round_label"],
+         "company": group[0]["company"], **_counts(group)}
+        for (jid, round_name), group in sorted(groups.items(), key=lambda pair: (pair[0][0], round_order(*pair[0])))
     ]
-    items.sort(key=lambda r: (r["scheduled_date"], r["job_id"], r["round"], r["name"].casefold(), r["id"]))
+    items.sort(key=lambda r: (r["scheduled_date"], r["job_id"], round_order(r["job_id"], r["round"]),
+                              r["name"].casefold(), r["id"]))
     return {"items": items, "totals": _counts(items), "groups": summaries,
             "options": {k: sorted(v, key=str.casefold) for k, v in options.items()}}

@@ -1,10 +1,9 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import type { ReactNode } from "react";
 import { Link, NavLink, Outlet } from "react-router-dom";
 import { api } from "../api";
 import { Td, cx } from "../components/ui";
 import type { Paged } from "../types";
-import { TRACKER, TRACKER_PATH, type Application, type JobCandidate, type TrackerStudent } from "./types";
+import { TRACKER, TRACKER_PATH, type Application, type JobCandidate, type RoundOption, type TrackerStudent } from "./types";
 
 const sections = [
   { id: "", label: "Daily Interviews" },
@@ -44,6 +43,14 @@ export function useDriveCandidates(jobId: string, q: string, limit: number, skip
   });
 }
 
+export function useRoundOptions() {
+  return useQuery({
+    queryKey: ["interview-round-options"],
+    queryFn: () => api<RoundOption[]>(TRACKER + "/round-options"),
+    staleTime: Infinity,
+  });
+}
+
 export function StudentLink({ student }: { student: TrackerStudent }) {
   return (
     <>
@@ -68,7 +75,7 @@ export function DriveLink({ jobId, company, role }: { jobId: string; company: st
 }
 
 export function TrackerStatus({ value }: { value: string }) {
-  const tone = ["Attended", "Selected for next round", "Hired", "Active", "Hires confirmed"].includes(value)
+  const tone = ["Attended", "Selected", "Hired", "Active", "Hires confirmed"].includes(value)
     ? "bg-good-bg text-good"
     : ["Rejected", "Not hired", "No-show", "Cancelled", "Closed without a hire"].includes(value)
       ? "bg-bad-bg text-bad"
@@ -78,17 +85,12 @@ export function TrackerStatus({ value }: { value: string }) {
   return <span className={cx("inline-block whitespace-nowrap rounded px-2 py-0.5 text-xs font-medium", tone)}>{value}</span>;
 }
 
-export function ApplicationRow({ app, showDrive, activeOnly, actions }: {
-  app: Application; showDrive?: boolean; activeOnly?: boolean; actions?: ReactNode;
-}) {
+export function ApplicationRow({ app }: { app: Application }) {
   return (
     <tr>
       <Td><StudentLink student={app} /></Td>
-      {showDrive && <Td><DriveLink jobId={app.job_id} company={app.company} role={app.role} /></Td>}
-      <Td>{app.current_round ?? "—"}</Td>
+      <Td><DriveLink jobId={app.job_id} company={app.company} role={app.role} /></Td>
       <Td><TrackerStatus value={app.current_status} /></Td>
-      {!activeOnly && <Td><TrackerStatus value={app.final_outcome} /></Td>}
-      {actions !== undefined && <Td className="whitespace-nowrap">{actions}</Td>}
     </tr>
   );
 }

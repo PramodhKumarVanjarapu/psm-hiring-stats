@@ -2,7 +2,7 @@ from datetime import date
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query
-from pydantic import BaseModel, Field, StringConstraints, model_validator
+from pydantic import BaseModel, Field, StringConstraints
 
 from .. import interviews as tracker
 from ..auth import admin, editor, viewer
@@ -35,6 +35,10 @@ class DriveFields(BaseModel):
     status: Literal["Active", "Closed"]
 
 
+class RoundSequence(BaseModel):
+    rounds: Annotated[list[Round], Field(min_length=1, max_length=len(tracker.ROUND_OPTIONS))]
+
+
 class ScheduleIn(BaseModel):
     job_id: JobIdentifier
     student_ids: Annotated[list[Identifier], Field(min_length=1, max_length=100)]
@@ -45,22 +49,27 @@ class ScheduleIn(BaseModel):
 class AttemptEdit(BaseModel):
     revision: Revision
     attendance: Literal["Scheduled", "Attended", "No-show", "Postponed", "Cancelled"]
-    result: Literal["Result pending", "Selected for next round", "On hold", "Rejected"] | None = None
+    result: Literal["Result pending", "Selected for next round", "Selected", "On hold", "Rejected"] | None = None
     next_round: Round | None = None
     feedback: NoteText | None = None
     rejection_reason: NoteText | None = None
 
-    @model_validator(mode="after")
-    def validate_result(self):
-        if self.attendance == "Attended":
-            self.result = self.result or "Result pending"
-        elif self.result:
-            raise ValueError("Only attended interviews can have a result.")
-        if (self.result == "Selected for next round") != bool(self.next_round):
-            raise ValueError("Enter the next round only when selecting a student for it.")
-        if self.rejection_reason and self.result != "Rejected":
-            raise ValueError("Enter a rejection reason only for a rejected result.")
-        return self
+
+
+class GridRoundEdit(BaseModel):
+    attempt_id: str
+    status: Literal["Scheduled", "Result pending", "Selected", "On hold", "Rejected", "No-show", "Postponed", "Cancelled"]
+
+
+class GridApplicationEdit(BaseModel):
+    application_id: str
+    revision: Revision
+    rounds: list[GridRoundEdit]
+    final_outcome: Literal["Pending", "Hired", "Not hired"] | None = None
+
+
+class GridApplicationEdits(BaseModel):
+    items: Annotated[list[GridApplicationEdit], Field(min_length=1)]
 
 
 class OutcomeIn(BaseModel):
@@ -84,6 +93,11 @@ def list_drives():
     return tracker.drives(get_db())
 
 
+@router.get("/round-options")
+def round_options():
+    return [{"id": identifier, "label": label} for identifier, label in tracker.ROUND_OPTIONS.items()]
+
+
 @router.get("/drives/{jid}")
 def drive_profile(jid: JobIdentifier):
     return tracker.drive_profile(get_db(), jid)
@@ -93,6 +107,14 @@ def drive_profile(jid: JobIdentifier):
 def update_drive(jid: JobIdentifier, body: DriveFields):
     try:
         return tracker.save_drive(get_db(), jid, body.model_dump())
+    except SaveBusy as exc:
+        raise tracker.TrackerError(409, str(exc)) from exc
+
+
+@router.put("/drives/{jid}/round-sequence", dependencies=[Depends(editor)])
+def update_round_sequence(jid: JobIdentifier, body: RoundSequence):
+    try:
+        return tracker.configure_rounds(get_db(), jid, body.rounds)
     except SaveBusy as exc:
         raise tracker.TrackerError(409, str(exc)) from exc
 
@@ -136,9 +158,10 @@ def attempt_detail(application_id: str, attempt_id: str):
 @router.put("/applications/{application_id}/attempts/{attempt_id}")
 def update_attempt(application_id: str, attempt_id: str, body: AttemptEdit, user=Depends(editor)):
     values = body.model_dump(exclude={"revision"})
-    values["feedback"] = body.feedback or None
-    values["rejection_reason"] = body.rejection_reason or None
-    return tracker.update_attempt(get_db(), application_id, attempt_id, body.revision, values, user)
+    try:
+        return tracker.update_attempt(get_db(), application_id, attempt_id, body.revision, values, user)
+    except SaveBusy as exc:
+        raise tracker.TrackerError(409, str(exc)) from exc
 
 
 @router.delete("/applications/{application_id}/attempts/{attempt_id}", dependencies=[Depends(editor)])
@@ -160,13 +183,26 @@ def daily(scheduled_date: date | None = None, job_id: JobIdentifier | None = Non
                                   job_id, company, role, round, product)
 
 
+def require_drive(db, jkey: str):
+    if not db.jobs.find_one({"_id": jkey}, {"_id": 1}) and not db.interview_applications.find_one({"job_id": jkey}, {"_id": 1}):
+        raise tracker.TrackerError(404, "Job not found.")
+
+
 @router.get("/drives/{jid}/rounds")
 def drive_rounds(jid: JobIdentifier):
     db = get_db()
-    jkey = job_key(jid)
-    if not db.jobs.find_one({"_id": jkey}, {"_id": 1}) and not db.interview_applications.find_one({"job_id": jkey}, {"_id": 1}):
-        raise tracker.TrackerError(404, "Job not found.")
+    require_drive(db, job_key(jid))
     return tracker.attempt_report(db, None, jid, None, None, None, None)
+
+
+@router.put("/drives/{jid}/applications")
+def update_drive_applications(jid: JobIdentifier, body: GridApplicationEdits, user=Depends(editor)):
+    db = get_db()
+    require_drive(db, job_key(jid))
+    try:
+        return tracker.update_application_grid(db, jid, [row.model_dump() for row in body.items], user)
+    except SaveBusy as exc:
+        raise tracker.TrackerError(409, str(exc)) from exc
 
 
 @router.get("/funnel")

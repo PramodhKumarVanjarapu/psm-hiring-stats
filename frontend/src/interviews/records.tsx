@@ -6,9 +6,11 @@ import { useAuth } from "../auth";
 import { DeleteRecordDialog } from "../components/DeleteRecord";
 import { Button, Dialog, Empty, ErrorNote, Field, Figure, Input, Loading, PageHeader, Pager, Panel, Section, Select, Table, Td, Th } from "../components/ui";
 import type { Paged } from "../types";
-import { ApplicationRow, DriveLink, StudentLink, TrackerStatus, useDriveCandidates, useRefreshTracker } from "./common";
+import { ApplicationGrid } from "./ApplicationGrid";
+import { ApplicationRow, DriveLink, StudentLink, TrackerStatus, useRefreshTracker } from "./common";
 import { AttemptDialog, DeleteApplicationDialog, OutcomeDialog, ScheduleDialog, type ScheduleDefaults } from "./dialogs";
-import { AttemptTable, InterviewReport } from "./reports";
+import { AttemptTable, RoundSummary } from "./reports";
+import { RoundSequenceDialog } from "./RoundSequence";
 import {
   ACTIVE_STATUSES, TRACKER, TRACKER_PATH, auditTime, type ActiveStatus, type Application, type Attempt,
   type AttemptReport, type Drive, type DriveProfile, type DriveStatus, type FinalOutcome, type Funnel,
@@ -96,14 +98,14 @@ export function TrackerStudentPage() {
                 <div>
                   <DriveLink jobId={app.job_id} company={app.company} role={app.role} />
                   <div className="mt-3 flex flex-wrap items-center gap-2">
-                    <span className="font-medium">{app.current_round}</span>
+                    <span className="font-medium">{app.current_round_label ?? app.current_round}</span>
                     {app.current_status !== app.final_outcome && <TrackerStatus value={app.current_status} />}
                     <TrackerStatus value={app.final_outcome} />
                   </div>
                 </div>
                 {can("editor") && (
                   <div className="flex flex-wrap gap-2">
-                    {canSchedule(app) && <Button type="button" onClick={() => setScheduling(scheduleFor(app))}>Schedule {app.current_round}</Button>}
+                    {canSchedule(app) && <Button type="button" onClick={() => setScheduling(scheduleFor(app))}>Schedule {app.current_round_label ?? app.current_round}</Button>}
                     {app.final_outcome === "Pending" && <Button type="button" onClick={() => setOutcomeId(app.id)}>Record outcome</Button>}
                     <Button type="button" variant="ghost" className="text-bad" onClick={() => setDeleteId(app.id)}>Delete application</Button>
                   </div>
@@ -113,6 +115,18 @@ export function TrackerStudentPage() {
                 <p className="whitespace-pre-wrap break-words text-xs text-muted">
                   Recorded by {app.decision.by} · {auditTime(app.decision.at)}{app.decision.note && " · " + app.decision.note}
                 </p>
+              )}
+              {(app.outcome_history.length > 1 || (!app.decision && app.outcome_history.length > 0)) && (
+                <details className="text-xs text-muted">
+                  <summary className="cursor-pointer font-medium">Final status history</summary>
+                  <ol className="mt-2 space-y-1">
+                    {[...app.outcome_history].reverse().map((event, index) => (
+                      <li key={index}>
+                        {event.from} → {event.outcome} · {event.by} · {auditTime(event.at)}{event.note && " · " + event.note}
+                      </li>
+                    ))}
+                  </ol>
+                </details>
               )}
               <AttemptTable attempts={app.attempts} onOpen={setAttempt} />
             </Panel>
@@ -190,38 +204,14 @@ export function HiringDrivesPage() {
   );
 }
 
-function JobCandidates({ jobId }: { jobId: string }) {
-  const [search, setSearch] = useState("");
-  const [skip, setSkip] = useState(0);
-  const limit = 15;
-  const candidates = useDriveCandidates(jobId, search, limit, skip);
-  return (
-    <Section title="Job candidates" aside={candidates.data && candidates.data.total + " candidates"}>
-      <Input type="search" className="mb-3 max-w-sm" aria-label="Search job candidates" placeholder="Student ID or name"
-        value={search} onChange={(event) => { setSearch(event.target.value); setSkip(0); }} />
-      {candidates.isLoading ? <Loading /> : candidates.error ? <ErrorNote error={candidates.error} /> :
-        !candidates.data?.items.length ? <Empty title={search ? "No matching candidates" : "No candidates on this job"} /> : (
-          <>
-            <Table head={["Student"]}>
-              {candidates.data.items.map((student) => (
-                <tr key={student.student_id}><Td><StudentLink student={student} /></Td></tr>
-              ))}
-            </Table>
-            <Pager total={candidates.data.total} skip={skip} limit={limit} onChange={setSkip} />
-          </>
-        )}
-    </Section>
-  );
-}
-
 export function HiringDrivePage() {
   const { jid = "" } = useParams();
   const { can } = useAuth();
   const navigate = useNavigate();
   const [editing, setEditing] = useState(false);
+  const [configuring, setConfiguring] = useState(false);
   const [resettingDrive, setResettingDrive] = useState(false);
   const [scheduling, setScheduling] = useState<ScheduleDefaults | null>(null);
-  const [outcomeId, setOutcomeId] = useState<string | null>(null);
   const [deleteId, setDeleteId] = useState<string | null>(null);
   const [outcomeFilter, setOutcomeFilter] = useState<FinalOutcome | "">("");
   const path = TRACKER + "/drives/" + encodeURIComponent(jid);
@@ -232,8 +222,6 @@ export function HiringDrivePage() {
   if (!drive.data) return null;
   const record = drive.data;
   const resetLabel = record.has_job ? "Reset drive" : "Clear interview history";
-  const items = record.applications.filter((app) => !outcomeFilter || app.final_outcome === outcomeFilter);
-  const outcomeApp = record.applications.find((app) => app.id === outcomeId);
   const deleteApp = record.applications.find((app) => app.id === deleteId);
   const totals = [
     { label: "Active applications", count: record.active_applications, outcome: "Pending" },
@@ -253,6 +241,9 @@ export function HiringDrivePage() {
           actions={(record.has_job && can("editor") || can("admin")) && (
             <>
               {record.has_job && can("editor") && <Button type="button" onClick={() => setEditing(true)}>Edit drive</Button>}
+              {record.has_job && can("editor") && (
+                <Button type="button" onClick={() => setConfiguring(true)}>Configure rounds</Button>
+              )}
               {record.has_job && can("editor") && record.status === "Active" && (
                 <Button type="button" variant="primary" onClick={() => setScheduling({ jobId: record.job_id })}>Schedule interviews</Button>
               )}
@@ -272,23 +263,15 @@ export function HiringDrivePage() {
       </Panel>
       <Section title={outcomeFilter === "Pending" ? "Active applications" : outcomeFilter || "Applications"}
         aside={outcomeFilter && <Button type="button" onClick={() => setOutcomeFilter("")}>Show all applications</Button>}>
-        {!items.length ? <Empty title="No applications found" /> : (
-          <Table head={["Student", "Round", "Current status", "Outcome", ...(can("editor") ? ["Actions"] : [])]}>
-            {items.map((app) => <ApplicationRow key={app.id} app={app} actions={can("editor") ? (
-              <>
-                {canSchedule(app) && <Button type="button" variant="ghost" onClick={() => setScheduling(scheduleFor(app))}>Schedule</Button>}
-                {app.final_outcome === "Pending" && <Button type="button" variant="ghost" onClick={() => setOutcomeId(app.id)}>Record outcome</Button>}
-                <Button type="button" variant="ghost" className="text-bad" onClick={() => setDeleteId(app.id)}>Delete application</Button>
-              </>
-            ) : undefined} />)}
-          </Table>
-        )}
+        <ApplicationGrid key={record.job_id} rows={record.applications} sequence={record.rounds ?? []}
+          path={path + "/applications"} outcomeFilter={outcomeFilter}
+          editable={can("editor")} onSchedule={(app) => setScheduling({ ...scheduleFor(app), singleCandidate: true })}
+          onDelete={(app) => setDeleteId(app.id)} />
       </Section>
-      {record.has_job && <JobCandidates key={record.job_id} jobId={record.job_id} />}
-      {report.isLoading ? <Loading /> : report.error ? <ErrorNote error={report.error} /> : report.data && <InterviewReport data={report.data} allDates />}
+      {report.isLoading ? <Loading /> : report.error ? <ErrorNote error={report.error} /> : report.data && <RoundSummary groups={report.data.groups} />}
       {editing && <DriveForm drive={record} onClose={() => setEditing(false)} />}
+      {configuring && <RoundSequenceDialog drive={record} onClose={() => setConfiguring(false)} />}
       {scheduling && <ScheduleDialog defaults={scheduling} onClose={() => setScheduling(null)} />}
-      {outcomeApp && <OutcomeDialog app={outcomeApp} onClose={() => setOutcomeId(null)} />}
       {deleteApp && <DeleteApplicationDialog app={deleteApp} onClose={() => setDeleteId(null)} />}
       {resettingDrive && (
         <DeleteRecordDialog title={resetLabel + " for " + record.job_id + "?"} label={resetLabel} pendingLabel="Clearing…"
@@ -308,17 +291,12 @@ export function HiringDrivePage() {
 }
 
 export function ActiveFunnelPage() {
-  const { can } = useAuth();
   const [status, setStatus] = useState<ActiveStatus | "">("");
   const [unique, setUnique] = useState(false);
-  const [scheduling, setScheduling] = useState<ScheduleDefaults | null>(null);
-  const [outcomeId, setOutcomeId] = useState<string | null>(null);
-  const [deleteId, setDeleteId] = useState<string | null>(null);
-  const [attempt, setAttempt] = useState<Attempt | null>(null);
+  const [skip, setSkip] = useState(0);
+  const limit = 5;
   const funnel = useQuery({ queryKey: ["interviews", "funnel"], queryFn: () => api<Funnel>(TRACKER + "/funnel") });
   const items = funnel.data?.items.filter((app) => !status || app.current_status === status) ?? [];
-  const outcomeApp = funnel.data?.items.find((app) => app.id === outcomeId);
-  const deleteApp = funnel.data?.items.find((app) => app.id === deleteId);
   const uniqueRows = new Map<string, { student: TrackerStudent; count: number }>();
   if (unique) {
     for (const app of items) {
@@ -327,6 +305,9 @@ export function ActiveFunnelPage() {
       else uniqueRows.set(app.student_id, { student: app, count: 1 });
     }
   }
+  const studentRows = [...uniqueRows.values()];
+  const total = unique ? studentRows.length : items.length;
+  const pageStart = Math.min(skip, Math.max(0, Math.floor((total - 1) / limit) * limit));
   return (
     <>
       <PageHeader title="Active Funnel" />
@@ -334,44 +315,34 @@ export function ActiveFunnelPage() {
         <>
           <div className="mb-4 grid gap-3 sm:grid-cols-2">
             <Panel><button type="button" className="w-full rounded-lg p-4 text-left hover:bg-sunken" aria-pressed={!unique && !status}
-              onClick={() => { setUnique(false); setStatus(""); }}><Figure label="Active applications" value={funnel.data.active_applications} /></button></Panel>
+              onClick={() => { setUnique(false); setStatus(""); setSkip(0); }}><Figure label="Active applications" value={funnel.data.active_applications} /></button></Panel>
             <Panel><button type="button" className="w-full rounded-lg p-4 text-left hover:bg-sunken" aria-pressed={unique}
-              onClick={() => { setUnique(true); setStatus(""); }}><Figure label="Unique active students" value={funnel.data.unique_students} /></button></Panel>
+              onClick={() => { setUnique(true); setStatus(""); setSkip(0); }}><Figure label="Unique active students" value={funnel.data.unique_students} /></button></Panel>
           </div>
           <div className="mb-6 flex flex-wrap gap-2">
             {ACTIVE_STATUSES.map((value) => (
               <Button key={value} type="button" variant={status === value ? "primary" : "secondary"} aria-pressed={status === value}
-                onClick={() => { setStatus(status === value ? "" : value); setUnique(false); }}>
+                onClick={() => { setStatus(status === value ? "" : value); setUnique(false); setSkip(0); }}>
                 {value} <span className="num">{funnel.data.statuses[value] ?? 0}</span>
               </Button>
             ))}
           </div>
           <Section title={unique ? "Unique active students" : status || "Active applications"}>
-            {!items.length ? <Empty title="No active applications found" /> : unique ? (
+            {!total ? <Empty title="No active applications found" /> : unique ? (
               <Table head={["Student", <Th num>Active applications</Th>]}>
-                {[...uniqueRows.values()].map(({ student, count }) => (
+                {studentRows.slice(pageStart, pageStart + limit).map(({ student, count }) => (
                   <tr key={student.student_id}><Td><StudentLink student={student} /></Td><Td num>{count}</Td></tr>
                 ))}
               </Table>
             ) : (
-              <Table head={["Student", "Drive", "Round", "Current status", "Actions"]}>
-                {items.map((app) => <ApplicationRow key={app.id} app={app} activeOnly showDrive actions={
-                  <>
-                    {app.current_attempt && <Button type="button" variant="ghost" onClick={() => setAttempt(app.current_attempt)}>{can("editor") ? "Update interview" : "View interview"}</Button>}
-                    {can("editor") && canSchedule(app) && <Button type="button" variant="ghost" onClick={() => setScheduling(scheduleFor(app))}>Schedule</Button>}
-                    {can("editor") && <Button type="button" variant="ghost" onClick={() => setOutcomeId(app.id)}>Record outcome</Button>}
-                    {can("editor") && <Button type="button" variant="ghost" className="text-bad" onClick={() => setDeleteId(app.id)}>Delete application</Button>}
-                  </>
-                } />)}
+              <Table head={["Student", "Drive", "Current status"]}>
+                {items.slice(pageStart, pageStart + limit).map((app) => <ApplicationRow key={app.id} app={app} />)}
               </Table>
             )}
+            <Pager total={total} skip={pageStart} limit={limit} onChange={setSkip} />
           </Section>
         </>
       )}
-      {scheduling && <ScheduleDialog defaults={scheduling} onClose={() => setScheduling(null)} />}
-      {outcomeApp && <OutcomeDialog app={outcomeApp} onClose={() => setOutcomeId(null)} />}
-      {deleteApp && <DeleteApplicationDialog app={deleteApp} onClose={() => setDeleteId(null)} />}
-      {attempt && <AttemptDialog attempt={attempt} onClose={() => setAttempt(null)} />}
     </>
   );
 }
