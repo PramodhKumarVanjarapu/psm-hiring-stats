@@ -3,15 +3,22 @@ import { useState } from "react";
 import { api, ApiError } from "../api";
 import { useAuth } from "../auth";
 import { DeleteConfirmation, DeleteRecordDialog } from "../components/DeleteRecord";
-import { Button, Dialog, Empty, ErrorNote, Field, Input, Loading, Note, Pager, Select } from "../components/ui";
-import { TrackerStatus, useDriveCandidates, useRefreshTracker, useRoundOptions } from "./common";
+import { Button, Dialog, ErrorNote, Field, Input, Loading, Note, Pager, Select } from "../components/ui";
+import { TrackerStatus, useRefreshTracker, useRoundOptions } from "./common";
 import {
   ATTENDANCE, NEXT_ROUND_RESULT, RESULTS, TRACKER, auditTime, resultLabel, roundLabel, todayIST,
   type Application, type Attempt, type AttemptDetail, type Attendance, type Drive, type JobCandidate, type Result,
 } from "./types";
 
 type Close = { onClose: () => void };
-export type ScheduleDefaults = { jobId?: string; student?: JobCandidate; round?: string; date?: string; singleCandidate?: boolean };
+export type ScheduleDefaults = { jobId?: string; student?: JobCandidate; round?: string; date?: string };
+type PhoneMatch = {
+  line: number;
+  phone: string | null;
+  status: "Matched" | "Duplicate number" | "Invalid phone number" | "No round ready to schedule" | "Not a candidate for this job";
+  candidate: JobCandidate | null;
+};
+const textareaClass = "w-full rounded-md border border-line bg-surface px-3 py-2 text-sm";
 
 function SaveActions({ onClose, busy, disabled, label }: Close & { busy: boolean; disabled?: boolean; label: string }) {
   return (
@@ -22,21 +29,105 @@ function SaveActions({ onClose, busy, disabled, label }: Close & { busy: boolean
   );
 }
 
+function JobPicker({ jobs, selectedJob, disabled, onSelect }: {
+  jobs: Drive[];
+  selectedJob: Drive | undefined;
+  disabled: boolean;
+  onSelect: (jobId: string) => void;
+}) {
+  const [search, setSearch] = useState<string | null>(null);
+  const [skip, setSkip] = useState(0);
+  const limit = 8;
+  const searching = !selectedJob || search !== null;
+  const terms = (search ?? "").trim().toLowerCase().split(/\s+/);
+  const matches = jobs.filter((job) => {
+    const details = [job.company, job.role, job.job_id].join(" ").toLowerCase();
+    return terms.every((term) => details.includes(term));
+  });
+  const pageStart = Math.min(skip, Math.max(0, Math.floor((matches.length - 1) / limit) * limit));
+  const select = (job: Drive) => {
+    setSearch(null);
+    setSkip(0);
+    if (job.job_id !== selectedJob?.job_id) onSelect(job.job_id);
+  };
+
+  return (
+    <div className="space-y-2">
+      {selectedJob && (
+        <div className="flex items-center justify-between gap-3 rounded-md border border-line px-3 py-2">
+          <div className="min-w-0 break-words text-sm">
+            <div className="font-medium">{selectedJob.company || selectedJob.job_id}</div>
+            <div className="text-xs text-muted">
+              {[selectedJob.company && selectedJob.job_id, selectedJob.role].filter(Boolean).join(" · ")}
+            </div>
+          </div>
+          <Button type="button" variant="ghost" className="shrink-0" disabled={disabled}
+            onClick={() => { setSearch(searching ? null : ""); setSkip(0); }}>
+            {searching ? "Cancel job change" : "Change job"}
+          </Button>
+        </div>
+      )}
+      {searching && (
+        <>
+          <Field label="Job">
+            <Input type="search" autoComplete="off" autoFocus={!!selectedJob} disabled={disabled}
+              placeholder="Search by company, role, or Job ID" value={search ?? ""}
+              onChange={(event) => { setSearch(event.target.value); setSkip(0); }}
+              onKeyDown={(event) => {
+                if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
+                event.preventDefault();
+                if (matches.length === 1) select(matches[0]);
+              }} />
+          </Field>
+          {matches.length ? (
+            <>
+              <ul key={JSON.stringify([search, pageStart])} aria-label="Matching active jobs"
+                className="max-h-44 overflow-auto rounded-md border border-line">
+                {matches.slice(pageStart, pageStart + limit).map((job) => (
+                  <li key={job.job_id} className="border-b border-line last:border-0">
+                    <button type="button" disabled={disabled}
+                      className="block w-full break-words px-3 py-2 text-left text-sm hover:bg-sunken focus-visible:bg-sunken disabled:opacity-50"
+                      onClick={() => select(job)}>
+                      <span className="font-medium">{job.company || job.job_id}</span>
+                      <span className="ml-2 text-xs text-muted">
+                        {[job.company && job.job_id, job.role].filter(Boolean).join(" · ")}
+                      </span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+              <Pager total={matches.length} skip={pageStart} limit={limit} onChange={setSkip} />
+            </>
+          ) : !!jobs.length && <p role="status" className="text-sm text-muted">No matching active jobs.</p>}
+        </>
+      )}
+    </div>
+  );
+}
+
 export function ScheduleDialog({ defaults, onClose, onScheduled }: Close & {
   defaults: ScheduleDefaults; onScheduled?: (date: string) => void;
 }) {
-  const singleCandidate = defaults.singleCandidate ? defaults.student : undefined;
+  const singleCandidate = defaults.student;
   const [jobId, setJobId] = useState(defaults.jobId ?? "");
   const [round, setRound] = useState(defaults.round ?? "");
   const [date, setDate] = useState(defaults.date ?? todayIST());
-  const [search, setSearch] = useState("");
-  const [skip, setSkip] = useState(0);
-  const [selected, setSelected] = useState<JobCandidate[]>(defaults.student ? [defaults.student] : []);
+  const [phoneNumbers, setPhoneNumbers] = useState("");
+  const [selected, setSelected] = useState<JobCandidate[]>(singleCandidate ? [singleCandidate] : []);
   const [conflicts, setConflicts] = useState<string[]>([]);
   const refresh = useRefreshTracker();
   const drives = useQuery({ queryKey: ["interviews", "drives"], queryFn: () => api<Drive[]>(TRACKER + "/drives") });
-  const students = useDriveCandidates(singleCandidate ? "" : jobId, search, 25, skip);
   const catalog = useRoundOptions();
+  const lookup = useMutation({
+    mutationFn: () => api<{ items: PhoneMatch[] }>(TRACKER + "/drives/" + encodeURIComponent(jobId) + "/candidates/lookup", {
+      method: "POST", body: { phone_numbers: phoneNumbers },
+    }),
+    onSuccess: ({ items }) => setSelected(items.flatMap((item) =>
+      item.status === "Matched" && item.candidate ? [item.candidate] : [],
+    )),
+  });
+  const phoneMatches = lookup.data?.items ?? [];
+  const hasUnresolvedNumbers = phoneMatches.some((item) => item.status !== "Matched" && item.status !== "Duplicate number");
   const roundOptions: readonly string[] = selected.length
     ? selected[0].schedulable_rounds.filter((value) => selected.every((student) => student.schedulable_rounds.includes(value)))
     : [];
@@ -59,28 +150,28 @@ export function ScheduleDialog({ defaults, onClose, onScheduled }: Close & {
       }
     },
   });
-  const toggle = (student: JobCandidate) => setSelected((current) =>
-    current.some((s) => s.student_id === student.student_id)
-      ? current.filter((s) => s.student_id !== student.student_id) : [...current, student],
-  );
   const activeDrives = drives.data?.filter((drive) => drive.status === "Active") ?? [];
   const job = drives.data?.find((drive) => drive.job_id === jobId);
-  const canSave = !!selected.length && !!selectedRound && job?.status === "Active";
+  const busy = save.isPending || lookup.isPending;
+  const canSave = !!selected.length && !!selectedRound && !hasUnresolvedNumbers && job?.status === "Active";
+  const setBatch = (value: string) => {
+    setPhoneNumbers(value);
+    setSelected([]);
+    setConflicts([]);
+    lookup.reset();
+    save.reset();
+  };
   const setDrive = (value: string) => {
     setJobId(value);
     setRound("");
-    setSearch("");
-    setSkip(0);
-    setSelected([]);
-    setConflicts([]);
-    save.reset();
+    setBatch("");
   };
-  const close = () => { if (!save.isPending) onClose(); };
+  const close = () => { if (!busy) onClose(); };
   return (
     <Dialog open onClose={close} title={singleCandidate ? "Schedule interview" : "Schedule interviews"} wide={!singleCandidate}>
       <form className="space-y-4" onSubmit={(event) => {
         event.preventDefault();
-        if (canSave && !save.isPending) save.mutate();
+        if (canSave && !busy) save.mutate();
       }}>
         {drives.error && <ErrorNote error={drives.error} />}
         {singleCandidate ? (
@@ -95,75 +186,63 @@ export function ScheduleDialog({ defaults, onClose, onScheduled }: Close & {
         ) : (
           <>
             {!drives.isLoading && !drives.error && !activeDrives.length && <Note>Save a job in Jobs or reopen an existing drive before scheduling.</Note>}
-            <Field label="Job">
-              <Select required value={jobId} disabled={save.isPending} onChange={(event) => setDrive(event.target.value)}>
-                <option value="">Select an active job</option>
-                {activeDrives.map((drive) => (
-                  <option key={drive.job_id} value={drive.job_id}>{[drive.job_id, drive.company, drive.role].filter(Boolean).join(" · ")}</option>
-                ))}
-              </Select>
+            <JobPicker jobs={activeDrives} selectedJob={job?.status === "Active" ? job : undefined}
+              disabled={busy || drives.isLoading} onSelect={setDrive} />
+          </>
+        )}
+        {!singleCandidate && (
+          <>
+            <Field label="Candidate phone numbers" hint={job?.status === "Active"
+              ? "Paste one mobile number per line, up to 100. You can include +91."
+              : "Choose an active job first."}>
+              <textarea className={textareaClass} rows={5} value={phoneNumbers} disabled={job?.status !== "Active" || busy}
+                onChange={(event) => setBatch(event.target.value)} />
             </Field>
+            <Button type="button" disabled={job?.status !== "Active" || busy || !phoneNumbers.trim()} onClick={() => {
+              setSelected([]);
+              setConflicts([]);
+              save.reset();
+              lookup.mutate();
+            }}>{lookup.isPending ? "Checking…" : "Check candidates"}</Button>
+            {lookup.error && <ErrorNote error={lookup.error} />}
+            {phoneMatches.length > 0 && (
+              <div>
+                <p className="mb-2 text-sm text-muted" role="status">{selected.length} ready to schedule</p>
+                <ul aria-label="Candidate phone lookup results" className="max-h-48 overflow-auto rounded-md border border-line">
+                  {phoneMatches.map(({ line, phone, status, candidate }) => (
+                    <li key={line} className="flex flex-wrap justify-between gap-2 border-b border-line px-3 py-2 text-sm last:border-0">
+                      <span>{candidate ? candidate.name + " · " + phone : "Line " + line + (phone ? " · " + phone : "")}</span>
+                      <span className="text-muted">{candidate && status === "Matched"
+                        ? candidate.schedulable_rounds.map((value) => roundLabel(value, catalog.data)).join(", ") : status}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            {hasUnresolvedNumbers && <Note tone="warn">Correct or remove the flagged numbers, then check again.</Note>}
+            {selected.length > 0 && !roundOptions.length && <Note tone="warn">Use one batch per round. The checked candidates are ready for different rounds.</Note>}
           </>
         )}
         <div className="grid grid-cols-2 gap-3">
           <Field label="Round">
-            <Select required disabled={!roundOptions.length || save.isPending} value={selectedRound}
+            <Select required disabled={!roundOptions.length || busy} value={selectedRound}
               onChange={(event) => setRound(event.target.value)}>
-              {!selectedRound && <option value="">{singleCandidate ? "No round ready to schedule" : selected.length ? "No shared round" : "Select candidates first"}</option>}
+              {!selectedRound && <option value="">{singleCandidate ? "No round ready to schedule" : selected.length ? "No shared round" : "Check candidates first"}</option>}
               {roundOptions.map((value) => <option key={value} value={value}>{roundLabel(value, catalog.data)}</option>)}
             </Select>
           </Field>
-          <Field label="Scheduled date (IST)"><Input type="date" required value={date} onChange={(event) => setDate(event.target.value)} /></Field>
+          <Field label="Scheduled date (IST)"><Input type="date" required value={date} disabled={save.isPending} onChange={(event) => setDate(event.target.value)} /></Field>
         </div>
-        {!singleCandidate && (
-          <>
-            <Field label="Find job candidates">
-              <Input type="search" placeholder="Student ID or name" value={search} disabled={!jobId}
-                onChange={(event) => { setSearch(event.target.value); setSkip(0); }} />
-            </Field>
-            {jobId && <div className="max-h-48 overflow-auto rounded-md border border-line">
-              {students.error ? <ErrorNote error={students.error} /> : students.isLoading ? <Loading /> :
-                !students.data?.items.length ? <Empty title={search ? "No matching candidates" : "No candidates on this job"} /> : (
-                  students.data.items.map((student) => {
-                    const checked = selected.some((s) => s.student_id === student.student_id);
-                    const ready = student.schedulable_rounds.length > 0;
-                    return (
-                      <label key={student.student_id} className="flex items-center gap-2 border-b border-line px-3 py-2 last:border-0">
-                        <input type="checkbox" checked={checked} disabled={!checked && (!ready || selected.length >= 100)} onChange={() => toggle(student)} />
-                        {student.name} <span className="text-xs text-muted">{student.student_id} · {student.product}</span>
-                        <span className="ml-auto text-xs text-muted">{ready
-                          ? roundLabel(student.schedulable_rounds[0], catalog.data) : "No round ready to schedule"}</span>
-                      </label>
-                    );
-                  })
-                )}
-            </div>}
-            {students.data && <Pager total={students.data.total} skip={skip} limit={25} onChange={setSkip} />}
-            <div>
-              <p className="mb-1 text-sm text-muted" aria-live="polite">{selected.length} selected{selected.length === 100 && " · Batch limit reached"}</p>
-              <div className="flex max-h-20 flex-wrap gap-1 overflow-auto">
-                {selected.map((s) => (
-                  <button key={s.student_id} type="button" className="rounded bg-sunken px-2 py-1 text-xs hover:text-primary"
-                    aria-label={"Remove " + s.name + " (" + s.student_id + ")"} onClick={() => toggle(s)}>
-                    {s.student_id} ×
-                  </button>
-                ))}
-              </div>
-            </div>
-            {selected.length > 0 && !roundOptions.length && <Note tone="warn">Choose students who are ready for the same round.</Note>}
-          </>
-        )}
         {conflicts.length > 0 && <Note tone="warn">{singleCandidate
           ? "The application changed while you were scheduling. Review it and try again."
-          : `Review these applications and retry scheduling ${conflicts.join(", ")}. Other students were scheduled.`}</Note>}
+          : `Review these applications and retry scheduling ${conflicts.join(", ")}.`}</Note>}
         {save.error && <ErrorNote error={save.error} />}
-        <SaveActions onClose={close} busy={save.isPending} disabled={!canSave} label="Schedule" />
+        <SaveActions onClose={close} busy={save.isPending} disabled={!canSave || lookup.isPending} label="Schedule" />
       </form>
     </Dialog>
   );
 }
 
-const textareaClass = "w-full rounded-md border border-line bg-surface px-3 py-2 text-sm";
 const changeLabels: Record<string, string> = {
   attendance: "Attendance", result: "Result", next_round: "Next round", feedback: "Feedback",
   rejection_reason: "Rejection reason", final_outcome: "Final outcome", later_rounds: "Later rounds",

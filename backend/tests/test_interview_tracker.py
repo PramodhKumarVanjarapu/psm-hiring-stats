@@ -80,6 +80,41 @@ def outcome(client, app_row, value):
                 {"revision": app_row["revision"], "outcome": value})
 
 
+def test_phone_lookup_matches_only_job_candidates_and_reports_bad_lines(client):
+    for i in range(1, 4):
+        sid = f"S{i}"
+        student(client, sid)
+        client.db.students.update_one({"_id": sid}, {"$set": {"mobile": f"900000000{i}"}})
+    drive(client)
+    client.db.applications.delete_one({"_id": "J1:S3"})
+    client.db.applications.update_one({"_id": "J1:S2"}, {"$set": {"student_id": "OLD-S2"}})
+    client.db.students.update_one({"_id": "S2"}, {"$set": {"merged_from": ["OLD-S2"]}})
+    path = "/drives/J1/candidates/lookup"
+    payload = {"phone_numbers": "\n +91 (90000) 00001 \r\n9000000002.0\n09000000001\n1234\n9000000003\n9000000009\n"
+                                "9000000001,9000000002"}
+    call(client, "POST", path, payload, headers=client.reviewer, status=403)
+    assert call(client, "POST", path, {"phone_numbers": "9000000001\n" * 101}, status=422)
+    items = call(client, "POST", path, payload)["items"]
+    assert [(item["line"], item["status"]) for item in items] == [
+        (2, "Matched"), (3, "Matched"), (4, "Duplicate number"), (5, "Invalid phone number"),
+        (6, "Not a candidate for this job"), (7, "Not a candidate for this job"), (8, "Invalid phone number"),
+    ]
+    assert all(item["candidate"] is None for item in items[2:])
+    assert not daily(client)["items"]
+
+    matched = [item["candidate"] for item in items if item["candidate"]]
+    assert [item["schedulable_rounds"] for item in matched] == [["TR1"], ["TR1"]]
+    assert [item["status"] for item in schedule(client, sids=[candidate["student_id"] for candidate in matched])["items"]] == [
+        "Scheduled", "Scheduled",
+    ]
+    assert call(client, "POST", path, {"phone_numbers": "9000000001"})["items"][0]["status"] == "No round ready to schedule"
+    first = next(item for item in daily(client)["items"] if item["student_id"] == "S1")
+    update(client, first, attendance="Attended", result="Selected for next round", next_round="TR2")
+    client.db.applications.delete_one({"_id": "J1:S1"})
+    existing = call(client, "POST", path, {"phone_numbers": "9000000001"})["items"][0]
+    assert existing["candidate"]["schedulable_rounds"] == ["TR2"]
+
+
 def test_saved_job_and_its_candidates_are_available_without_adding_a_drive(client):
     run = {
         "run_id": "tracker-run", "job_id": "j1", "company": "Aster", "role": "Engineer",

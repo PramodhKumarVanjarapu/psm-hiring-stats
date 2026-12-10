@@ -265,7 +265,7 @@ export function HiringDrivePage() {
         aside={outcomeFilter && <Button type="button" onClick={() => setOutcomeFilter("")}>Show all applications</Button>}>
         <ApplicationGrid key={record.job_id} rows={record.applications} sequence={record.rounds ?? []}
           path={path + "/applications"} outcomeFilter={outcomeFilter}
-          editable={can("editor")} onSchedule={(app) => setScheduling({ ...scheduleFor(app), singleCandidate: true })}
+          editable={can("editor")} onSchedule={(app) => setScheduling(scheduleFor(app))}
           onDelete={(app) => setDeleteId(app.id)} />
       </Section>
       {report.isLoading ? <Loading /> : report.error ? <ErrorNote error={report.error} /> : report.data && <RoundSummary groups={report.data.groups} />}

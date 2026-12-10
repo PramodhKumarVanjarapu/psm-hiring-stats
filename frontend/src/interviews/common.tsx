@@ -2,8 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, NavLink, Outlet } from "react-router-dom";
 import { api } from "../api";
 import { Td, cx } from "../components/ui";
-import type { Paged } from "../types";
-import { TRACKER, TRACKER_PATH, type Application, type JobCandidate, type RoundOption, type TrackerStudent } from "./types";
+import { TRACKER, TRACKER_PATH, type Application, type RoundOption, type TrackerStudent } from "./types";
 
 const sections = [
   { id: "", label: "Daily Interviews" },
@@ -31,16 +30,6 @@ export function TrackerLayout() {
 export function useRefreshTracker() {
   const client = useQueryClient();
   return () => client.invalidateQueries({ queryKey: ["interviews"] });
-}
-
-export function useDriveCandidates(jobId: string, q: string, limit: number, skip: number) {
-  return useQuery({
-    queryKey: ["interviews", "drive-candidates", jobId, q, limit, skip],
-    queryFn: () => api<Paged<JobCandidate>>(TRACKER + "/drives/" + encodeURIComponent(jobId) + "/candidates", {
-      query: { q, limit, skip },
-    }),
-    enabled: !!jobId,
-  });
 }
 
 export function useRoundOptions() {

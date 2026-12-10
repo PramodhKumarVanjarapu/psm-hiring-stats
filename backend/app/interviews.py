@@ -9,7 +9,7 @@ from uuid import uuid4
 
 from pymongo.errors import DuplicateKeyError
 
-from .normalize import as_utc, job_key, now_utc
+from .normalize import as_utc, job_key, norm_mobile, now_utc
 from .service import write_lock
 
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -112,6 +112,11 @@ def _applications_by_student(db, jid: str, aliases: dict[str, str], projection=N
     return _primary_applications(db.interview_applications.find(match, projection), aliases)
 
 
+def _job_candidate_ids(db, jid: str, aliases: dict[str, str]) -> set[str]:
+    match = {"job_key": jid, "student_id": {"$in": list(aliases)}}
+    return {aliases[sid] for sid in db.applications.distinct("student_id", match)}
+
+
 def students(db, q: str, limit: int, skip: int, jid: str | None = None) -> dict:
     conditions = []
     if jid is not None:
@@ -131,6 +136,52 @@ def students(db, q: str, limit: int, skip: int, jid: str | None = None) -> dict:
         for item in items:
             item["schedulable_rounds"] = _schedulable_rounds(applications.get(item["student_id"]), rounds)
     return {"total": db.students.count_documents(flt), "items": items}
+
+
+def candidates_by_phone(db, jid: str, phone_numbers: str) -> dict:
+    jid = job_key(jid)
+    _get(db.jobs, jid, "Job")
+    settings = db.interview_drives.find_one({"_id": jid}) or {}
+    if settings.get("status", "Active") != "Active":
+        raise TrackerError(409, "Reopen this drive before checking candidates.")
+    rounds = _rounds(settings)
+
+    lines = [(i, line) for i, line in enumerate(phone_numbers.splitlines(), start=1) if line.strip()]
+    if not 1 <= len(lines) <= 100:
+        raise TrackerError(422, "Enter 1 to 100 phone numbers, one per line.")
+
+    numbers = []
+    for index, line in lines:
+        compact = re.sub(r"[\s()-]", "", line)
+        mobile = norm_mobile(compact) if re.fullmatch(r"(?:\+?91|0)?[0-9]{10}(?:\.0+)?", compact) else None
+        numbers.append((index, mobile))
+    found = {student["mobile"]: student for student in db.students.find({
+        "mobile": {"$in": list({mobile for _, mobile in numbers if mobile})},
+    })}
+    aliases = _student_aliases(found.values())
+    candidates = _job_candidate_ids(db, jid, aliases)
+    applications = _applications_by_student(db, jid, aliases, {"attempts.audit": 0, "cleared_attempts": 0})
+
+    seen = set()
+    items = []
+    for index, mobile in numbers:
+        item = {"line": index, "phone": mobile, "candidate": None}
+        student = found.get(mobile)
+        if not mobile:
+            item["status"] = "Invalid phone number"
+        elif mobile in seen:
+            item["status"] = "Duplicate number"
+        elif student and (student["_id"] in candidates or student["_id"] in applications):
+            sid = student["_id"]
+            ready = _schedulable_rounds(applications.get(sid), rounds)
+            item["status"] = "Matched" if ready else "No round ready to schedule"
+            item["candidate"] = {**_student_row(student), "schedulable_rounds": ready}
+        else:
+            item["status"] = "Not a candidate for this job"
+        if mobile:
+            seen.add(mobile)
+        items.append(item)
+    return {"items": items}
 
 
 def save_drive(db, jid: str, values: dict) -> dict:
@@ -379,8 +430,7 @@ def _schedule(db, jid: str, student_ids: list[str], round_name: str, scheduled_d
         raise TrackerError(404, f"Unknown Student IDs: {', '.join(missing)}.")
     aliases = _student_aliases(known.values())
     sids = list(dict.fromkeys(known[sid]["_id"] for sid in student_ids))
-    pair = {"student_id": {"$in": list(aliases)}}
-    candidates = {aliases[sid] for sid in db.applications.distinct("student_id", {"job_key": jid, **pair})}
+    candidates = _job_candidate_ids(db, jid, aliases)
     collection = db.interview_applications
     existing = _applications_by_student(db, jid, aliases)
     requested = []

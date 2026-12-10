@@ -46,6 +46,10 @@ class ScheduleIn(BaseModel):
     scheduled_date: date
 
 
+class PhoneCandidateLookup(BaseModel):
+    phone_numbers: Annotated[str, StringConstraints(min_length=1, max_length=8000)]
+
+
 class AttemptEdit(BaseModel):
     revision: Revision
     attendance: Literal["Scheduled", "Attended", "No-show", "Postponed", "Cancelled"]
@@ -133,6 +137,11 @@ def reset_drive(jid: JobIdentifier, confirm: bool = False):
 def drive_candidates(jid: JobIdentifier, q: str = "", limit: int = Query(50, ge=1, le=100),
                      skip: int = Query(0, ge=0)):
     return tracker.students(get_db(), q, limit, skip, jid)
+
+
+@router.post("/drives/{jid}/candidates/lookup", dependencies=[Depends(editor)])
+def lookup_drive_candidates(jid: JobIdentifier, body: PhoneCandidateLookup):
+    return tracker.candidates_by_phone(get_db(), jid, body.phone_numbers)
 
 
 @router.post("/schedule")
