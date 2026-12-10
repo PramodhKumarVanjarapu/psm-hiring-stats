@@ -1,5 +1,7 @@
 export const STAGES = ["TA", "RS", "SC", "AS", "SP"] as const;
 export type Stage = (typeof STAGES)[number];
+export const MANUAL_STAGES = ["RS", "SC", "AS"] as const;
+export type ManualStage = (typeof MANUAL_STAGES)[number];
 
 export const STAGE_NAMES: Record<Stage, string> = {
   TA: "Total applications",
@@ -76,6 +78,7 @@ export interface Job {
   updated_at?: string;
   stage_counts?: StageCounts;
   latest_stats?: RunStats | null;
+  shortlisting_remarks?: string;
 }
 
 export interface SaveResult {
@@ -102,6 +105,7 @@ export interface ProductRow { category: string; candidates: number; tr_cleared: 
 
 export interface Preview {
   sheet_title: string;
+  sheet_stages?: Stage[];
   stages: Record<Stage, StageStats>;
   priority_tables: Partial<Record<Stage, PriorityRow[]>>;
   product_tables: Record<Stage, ProductRow[]>;

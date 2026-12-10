@@ -1,7 +1,6 @@
-"""One internal Google Sheet in -> all stage stats out (moved here from the Streamlit app).
+"""Read TA, SP and product information from a job's internal Google Sheet.
 
-Tabs are read by name: TA (required), RS (required), SC, AS, SP (required). Every tab that has a
-Product column plus a mobile / email / user id column is used for product mapping.
+TA is required. Any tab with a Product column and an identity column can supply product values.
 All stats are on UNIQUE candidates.
 """
 from __future__ import annotations
@@ -11,6 +10,8 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 import pandas as pd
+
+from ..normalize import SHEET_STAGES
 
 from . import core
 
@@ -27,8 +28,8 @@ STAGES = {
     "AS": "Assignment Shortlisted",
     "SP": "Final Profiles Shared",
 }
-REQUIRED_STAGES = ("TA", "RS", "SP")
-_STAGE_RE = re.compile(r"^\s*(" + "|".join(STAGES) + r")(?![A-Za-z])", re.IGNORECASE)
+REQUIRED_STAGES = ("TA",)
+_STAGE_RE = re.compile(r"^\s*(" + "|".join(SHEET_STAGES) + r")(?![A-Za-z])", re.IGNORECASE)
 
 STAGE_LABELS = {
     "RS": ["P1", "P2", "P3", "Reject"],
@@ -163,11 +164,10 @@ def load_workbook(book, progress=lambda msg: None) -> dict:
         det = core.detect_columns(df)
         code = stage_of(ws.title)
         has_identity = bool(det.get("mobile") or det.get("uid") or det.get("email"))
-        if has_identity:
+        if has_identity and code:
             std_all = standardise(df, ws.title)
             if std_all["_Name Col"].iloc[0]:
-                # Stage tabs first (TA before the rest), then other tabs in sheet order.
-                rank = list(STAGES).index(code) if code else len(STAGES)
+                rank = SHEET_STAGES.index(code)
                 name_sources.append((rank, n, ws.title, std_all, std_all["_Name Col"].iloc[0]))
         if det.get("product") and has_identity:
             entry = (ws.title, standardise(df, ws.title), det["product"])
@@ -195,13 +195,13 @@ def load_workbook(book, progress=lambda msg: None) -> dict:
             skipped.append(f"{ws.title} (looks like a product tab, but needs a 'Product' column and a "
                            f"mobile / email / user id column; columns seen: {list(df.columns)[:15]})")
         else:
-            skipped.append(f"{ws.title} (name does not start with {', '.join(STAGES)})")
+            skipped.append(f"{ws.title} (not a TA, SP, or product tab)")
 
     missing = [c for c in REQUIRED_STAGES if not frames[c]]
     if missing:
         raise SheetError("Required tab(s) not found or have no candidate rows: "
                          + ", ".join(f"{c} ({STAGES[c]})" for c in missing)
-                         + ". SC and AS are optional and count as 0 when missing.")
+                         + ".")
     return {"stages": {c: pd.concat(f, ignore_index=True) if f else pd.DataFrame() for c, f in frames.items()},
             "used": used, "product_sources": product_sources, "skipped": skipped, "sheet_title": book.title,
             "name_sources": [(t, f, c) for _, _, t, f, c in sorted(name_sources, key=lambda x: (x[0], x[1]))]}
@@ -263,8 +263,7 @@ def _clean(v):
 
 
 def build_name_lookup(sources) -> tuple[dict, list]:
-    """identity key (mobile / user id / email) -> name, from every tab that has a name column.
-    The first tab that names a person wins (TA, then RS ... SP, then other tabs)."""
+    """Map identity keys to names from TA first, then SP."""
     lookup, used = {}, []
     for title, df, col in sources:
         filled = 0
@@ -350,7 +349,7 @@ def analyse(book, pools: dict, job_id: str, progress=lambda msg: None) -> dict:
 
     sheet_jobs = sorted({str(x).strip() for x in wb["stages"]["TA"]["Job ID"] if str(x).strip()})
     warnings = []
-    missing = [c for c in STAGES if not wb["used"][c]]
+    missing = [c for c in SHEET_STAGES if not wb["used"][c]]
     if missing:
         warnings.append(f"No tab found for {', '.join(missing)}, so every {'/'.join(missing)} number is 0.")
     if sheet_jobs and job_id.strip() not in sheet_jobs:
@@ -369,6 +368,7 @@ def analyse(book, pools: dict, job_id: str, progress=lambda msg: None) -> dict:
                         "will be blank. Name the column 'Name', 'Student Name' or 'Candidate Name'.")
     preview = {
         "sheet_title": wb["sheet_title"],
+        "sheet_stages": list(SHEET_STAGES),
         "stages": stages,
         "priority_tables": {c: priority_table(unique[c], c) for c in STAGE_LABELS},
         "product_tables": {c: [{"category": r["Product category"], "candidates": int(r["Candidates"]),

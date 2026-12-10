@@ -82,3 +82,20 @@ class RunIn(BaseModel):
 class JobPatch(BaseModel):
     company: Optional[str] = Field(default=None, max_length=200)
     role: Optional[str] = Field(default=None, max_length=200)
+
+
+class ManualStageEdit(BaseModel):
+    stage: Literal["RS", "SC", "AS"]
+    value: str | None
+
+
+class JobRemarksEdit(BaseModel):
+    remarks: str = Field(max_length=2000)
+    previous: str
+
+
+class StageUpload(BaseModel):
+    stage: Literal["RS", "SC", "AS"]
+    text: str = Field(min_length=1, max_length=1_000_000)
+    default_status: str | None = Field(default=None, max_length=24)
+    preview_token: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")

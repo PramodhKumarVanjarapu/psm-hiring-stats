@@ -351,8 +351,13 @@ def move_applications(db, loser: str, survivor: str, now) -> None:
         existing = db.applications.find_one({"_id": target_id})
         if existing:
             stages = {s: better_label(existing["stages"].get(s), app["stages"].get(s)) for s in STAGES}
+            overrides = {**app.get("manual_stages", {}), **existing.get("manual_stages", {})}
+            stages.update(overrides)
+            notes = dict.fromkeys(note for note in (existing.get("remarks"), app.get("remarks")) if note)
             db.applications.update_one({"_id": target_id}, {"$set": {
-                "stages": stages, "furthest_stage": furthest_stage(stages), "updated_at": now}})
+                "stages": stages, "manual_stages": overrides,
+                **({"remarks": "\n\n".join(notes)} if notes else {}),
+                "furthest_stage": furthest_stage(stages), "updated_at": now}})
         else:
             db.applications.insert_one({**app, "_id": target_id, "student_id": survivor, "updated_at": now})
         db.applications.delete_one({"_id": app["_id"]})

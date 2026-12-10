@@ -9,7 +9,7 @@ from uuid import uuid4
 
 from pymongo.errors import DuplicateKeyError
 
-from .normalize import as_utc, job_key, norm_mobile, now_utc
+from .normalize import as_utc, job_key, now_utc, pasted_mobile
 from .service import write_lock
 
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -150,11 +150,7 @@ def candidates_by_phone(db, jid: str, phone_numbers: str) -> dict:
     if not 1 <= len(lines) <= 100:
         raise TrackerError(422, "Enter 1 to 100 phone numbers, one per line.")
 
-    numbers = []
-    for index, line in lines:
-        compact = re.sub(r"[\s()-]", "", line)
-        mobile = norm_mobile(compact) if re.fullmatch(r"(?:\+?91|0)?[0-9]{10}(?:\.0+)?", compact) else None
-        numbers.append((index, mobile))
+    numbers = [(index, pasted_mobile(line)) for index, line in lines]
     found = {student["mobile"]: student for student in db.students.find({
         "mobile": {"$in": list({mobile for _, mobile in numbers if mobile})},
     })}

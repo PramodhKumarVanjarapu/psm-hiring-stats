@@ -7,8 +7,9 @@ from .. import queries
 from ..analysis import runner
 from ..auth import admin, editor, viewer
 from ..db import get_db
-from ..schemas import JobPatch, RunIn
-from ..service import IdentityClash, RunMismatch, SaveBusy, save_run
+from ..schemas import JobPatch, JobRemarksEdit, ManualStageEdit, RunIn, StageUpload
+from ..service import IdentityClash, RunMismatch, SaveBusy, save_run, set_candidate_stage
+from ..stage_upload import stage_upload
 
 router = APIRouter(prefix="/api/v1", tags=["jobs"])
 Stage = Literal["TA", "RS", "SC", "AS", "SP"]
@@ -93,6 +94,40 @@ def candidates(job_id: str, stage: Optional[Stage] = None, label: Optional[str] 
                limit: int = Query(100, ge=1, le=5000), skip: int = Query(0, ge=0)):
     f = _filters(stage, label, category, bucket, furthest_stage, q)
     return queries.job_candidates(get_db(), job_id, limit=limit, skip=skip, **f)
+
+
+@router.patch("/jobs/{job_id}/candidates/{student_id}/stage", dependencies=[Depends(editor)])
+def patch_candidate_stage(job_id: str, student_id: str, body: ManualStageEdit):
+    try:
+        return set_candidate_stage(get_db(), job_id, student_id, body.stage, body.value)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except SaveBusy as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@router.post("/jobs/{job_id}/stage-upload", dependencies=[Depends(editor)])
+def upload_candidate_stage(job_id: str, body: StageUpload):
+    try:
+        return stage_upload(get_db(), job_id, body.stage, body.text, body.default_status, body.preview_token)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except (SaveBusy, RunMismatch) as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@router.patch("/jobs/{job_id}/remarks", dependencies=[Depends(editor)])
+def patch_job_remarks(job_id: str, body: JobRemarksEdit):
+    try:
+        return queries.update_job_remarks(get_db(), job_id, body.remarks, body.previous)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except (SaveBusy, RunMismatch) as exc:
+        raise HTTPException(409, str(exc)) from exc
 
 
 @router.get("/jobs/{job_id}/candidates.csv", dependencies=[Depends(viewer)])

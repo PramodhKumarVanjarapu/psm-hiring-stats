@@ -7,7 +7,7 @@ import { FunnelStrip } from "../components/FunnelStrip";
 import { SheetSyncButton } from "../components/SheetSyncButton";
 import { BucketFunnelTable, PriorityTables, StageSummaryTable, countsOf, missingOf } from "../components/StageViews";
 import { Button, Dialog, ErrorNote, Field, Input, Loading, Note, PageHeader, Section, Select, Table, Tabs, Td, Th } from "../components/ui";
-import { date, num, pct } from "../format";
+import { num, pct } from "../format";
 import { STAGES, STAGE_NAMES, type Analysis, type SaveResult, type Stage } from "../types";
 
 function CopyEmail({ email }: { email: string }) {
@@ -26,7 +26,6 @@ function CopyEmail({ email }: { email: string }) {
 function StartForm() {
   const nav = useNavigate();
   const setup = useQuery({ queryKey: ["analysis-setup"], queryFn: () => api<{ service_account_email: string }>("/api/v1/analyses/setup") });
-  const recent = useQuery({ queryKey: ["analyses"], queryFn: () => api<Analysis[]>("/api/v1/analyses") });
   const [f, setF] = useState({ job_id: "", sheet_url: "", company: "", role: "" });
   const start = useMutation({
     mutationFn: () => api<Analysis>("/api/v1/analyses", { method: "POST", body: f }),
@@ -37,8 +36,8 @@ function StartForm() {
 
   return (
     <>
-      <PageHeader title="New analysis" sub="Reads the job's internal sheet (tabs TA, RS, SC, AS, SP) and shows the stats before you save." />
-      <form onSubmit={submit} className="mb-10 grid max-w-3xl gap-4 sm:grid-cols-2">
+      <PageHeader title="New analysis" sub="Import TA, SP, and products from the sheet. Bulk upload RS, SC, and AS on the Job page." />
+      <form onSubmit={submit} className="grid max-w-3xl gap-4 sm:grid-cols-2">
         <Field label="Job ID"><Input required value={f.job_id} onChange={set("job_id")} placeholder="e.g. NUB-0425" /></Field>
         <Field label="Internal sheet link" className="sm:col-span-2" hint={setup.data?.service_account_email
           ? <>Share the sheet with <CopyEmail email={setup.data.service_account_email} /> as Viewer first.</>
@@ -53,32 +52,8 @@ function StartForm() {
         </div>
       </form>
 
-      <Section title="Recent analyses">
-        {recent.isLoading ? <Loading /> : !recent.data?.length ? <p className="text-sm text-muted">None yet.</p> : (
-          <Table head={["Job", "Company", "Status", "Started by", "Started"]}>
-            {recent.data.map((a) => (
-              <tr key={a.id}>
-                <Td><Link className="font-medium text-primary hover:underline" to={`/analyses/${a.id}`}>{a.job_id}</Link></Td>
-                <Td>{a.company || <span className="text-faint">–</span>}</Td>
-                <Td><StatusText a={a} /></Td>
-                <Td className="text-muted">{a.created_by}</Td>
-                <Td className="whitespace-nowrap text-muted">{date(a.created_at, true)}</Td>
-              </tr>
-            ))}
-          </Table>
-        )}
-      </Section>
     </>
   );
-}
-
-function StatusText({ a }: { a: Analysis }) {
-  const map = {
-    queued: ["Waiting", "text-muted"], running: ["Running", "text-primary"], done: ["Ready to save", "text-warn"],
-    failed: ["Failed", "text-bad"], saved: ["Saved", "text-good"], unchanged: ["No changes", "text-muted"],
-  } as const;
-  const [t, c] = map[a.status];
-  return <span className={`font-medium ${c}`}>{t}</span>;
 }
 
 function SaveSummary({ r, synced }: { r: SaveResult; synced: boolean }) {
@@ -107,6 +82,7 @@ function Preview({ a }: { a: Analysis }) {
     onSuccess: () => { setReviewOpen(false); void qc.invalidateQueries(); },
   });
   const p = a.preview!;
+  const sheetStages = p.sheet_stages ?? STAGES;
   const result = save.data || a.save_result;
   const saved = a.status === "saved" || !!save.data;
   const awaitingApproval = a.status === "done" && !!a.sync_source && !saved;
@@ -158,20 +134,20 @@ function Preview({ a }: { a: Analysis }) {
         </Dialog>
       )}
 
-      <Section title="Funnel"><FunnelStrip counts={countsOf(p.stages)} missing={missingOf(p.stages)} /></Section>
+      <Section title="Funnel"><FunnelStrip counts={countsOf(p.stages)} missing={missingOf(p.stages)} stageOrder={sheetStages} /></Section>
 
       <Tabs value={tab} onChange={setTab} items={[
         { id: "summary", label: "Stage summary" }, { id: "priority", label: "Priority / status" },
         { id: "buckets", label: "Buckets A–D" }, { id: "products", label: "Products" }, { id: "checks", label: "Data checks" },
       ]} />
-      {tab === "summary" && <StageSummaryTable stages={p.stages} />}
-      {tab === "priority" && <PriorityTables stages={p.stages} split={p.priority_tables} />}
-      {tab === "buckets" && <BucketFunnelTable stages={p.stages} />}
+      {tab === "summary" && <StageSummaryTable stages={p.stages} stageOrder={sheetStages} />}
+      {tab === "priority" && <PriorityTables stages={p.stages} split={p.priority_tables} stageOrder={sheetStages} />}
+      {tab === "buckets" && <BucketFunnelTable stages={p.stages} stageOrder={sheetStages} />}
       {tab === "products" && (
         <>
           <Field label="Stage" className="mb-4 max-w-xs">
             <Select value={prodStage} onChange={(e) => setProdStage(e.target.value as Stage)}>
-              {STAGES.map((s) => <option key={s} value={s}>{s} – {STAGE_NAMES[s]}</option>)}
+              {sheetStages.map((s) => <option key={s} value={s}>{s} – {STAGE_NAMES[s]}</option>)}
             </Select>
           </Field>
           <Table head={["Product category", <Th num>Candidates</Th>, <Th num>TR cleared</Th>, <Th num>TR cleared %</Th>]}>
@@ -184,7 +160,7 @@ function Preview({ a }: { a: Analysis }) {
       {tab === "checks" && (
         <div className="space-y-6 text-sm">
           <Table head={["Stage", "Tabs used", "Name column", "Priority / status column", <Th num>Rows</Th>, <Th num>Unique</Th>]}>
-            {STAGES.map((s) => (
+            {sheetStages.map((s) => (
               <tr key={s}>
                 <Td className="font-medium">{s}</Td>
                 <Td>{p.checks.tabs_used[s].join(", ") || <span className="text-faint">No tab found</span>}</Td>

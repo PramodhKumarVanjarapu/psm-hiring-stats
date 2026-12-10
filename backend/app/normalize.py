@@ -7,6 +7,12 @@ from datetime import datetime, timezone
 JUNK = {"", "nan", "none", "null", "-", "#ref!", "#n/a", "na", "n/a"}
 
 STAGES = ("TA", "RS", "SC", "AS", "SP")
+SHEET_STAGES = ("TA", "SP")
+MANUAL_STAGE_LABELS = {
+    "RS": ("P1", "P2", "P3", "Reject"),
+    "SC": ("Select", "Reject", "Hold", "NA"),
+    "AS": ("P1", "P2", "P3"),
+}
 TA_LABEL = "Applied"
 OTHER_LABEL = "Other / blank"
 
@@ -33,6 +39,13 @@ def norm_mobile(x) -> str | None:
         s = s.split(".")[0]
     digits = re.sub(r"\D", "", s)
     return digits[-10:] if len(digits) >= 10 else None
+
+
+def pasted_mobile(value: str) -> str | None:
+    compact = re.sub(r"[\s()-]", "", value)
+    if re.fullmatch(r"(?:\+?91|0)?[0-9]{10}(?:\.0+)?", compact):
+        return norm_mobile(compact)
+    return None
 
 
 def norm_email(x) -> str | None:

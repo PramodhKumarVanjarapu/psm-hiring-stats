@@ -7,18 +7,20 @@ import { STAGE_BG, cx } from "./ui";
  * Bar width = share of total applications. Between steps: how many moved on from the
  * last stage that exists (a missing tab is skipped, not counted as 0).
  */
-export function FunnelStrip({ counts, missing = [] }: { counts: StageCounts; missing?: Stage[] }) {
+export function FunnelStrip({ counts, missing = [], stageOrder = STAGES }: {
+  counts: StageCounts; missing?: Stage[]; stageOrder?: readonly Stage[];
+}) {
   const ta = counts.TA || 0;
   let last: { stage: Stage; n: number } | null = null;
 
-  const rows = STAGES.map((s, i) => {
+  const rows = stageOrder.map((s, i) => {
     const n = counts[s] || 0;
     const isMissing = missing.includes(s);
     let step: string | null = null;
     if (!isMissing && last && last.n > 0) {
-      const from = last.stage !== STAGES[i - 1] ? ` from ${last.stage}` : "";
+      const from = last.stage !== stageOrder[i - 1] ? ` from ${last.stage}` : "";
       step = n > last.n
-        ? `More than ${last.stage}: some jobs have no ${last.stage} tab`
+        ? `More than ${last.stage}`
         : `${pct(ratio(n, last.n))} moved on${from}`;
     }
     if (!isMissing) last = { stage: s, n };

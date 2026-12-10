@@ -91,7 +91,7 @@ Notes:
 - Two different mobile numbers are never merged automatically. The clash shows on **Identity conflicts**.
 - Saving the same analysis twice stores it once. Saving a job again keeps the old run in its history.
 - Fields edited by hand are marked "edited", and sheet saves don't overwrite them until you unlock them.
-- Stage values (P1, Select, …) always come from the sheet. To change them, fix the sheet and run the job again.
+- The job sheet supplies TA, SP, and product data. Editors bulk upload RS, SC, and AS from the Job page using a CSV or pasted candidate rows. Sheet imports preserve those stages.
 
 ## Tests
 

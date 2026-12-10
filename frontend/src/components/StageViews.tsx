@@ -7,11 +7,11 @@ export const countsOf = (stages: Record<Stage, StageStats>): StageCounts =>
 
 export const missingOf = (stages: Record<Stage, StageStats>): Stage[] => STAGES.filter((s) => stages[s] && !stages[s].present);
 
-export function StageSummaryTable({ stages }: { stages: Record<Stage, StageStats> }) {
+export function StageSummaryTable({ stages, stageOrder = STAGES }: { stages: Record<Stage, StageStats>; stageOrder?: readonly Stage[] }) {
   return (
     <Table head={["Stage", <Th num>Unique</Th>, <Th num>Academy</Th>, <Th num>Intensive</Th>, <Th num>External</Th>,
       <Th num>Academy in bucket A–D</Th>, <Th num>TR cleared</Th>, <Th num>% of TA</Th>, <Th num>% of previous</Th>]}>
-      {STAGES.map((s) => {
+      {stageOrder.map((s) => {
         const st = stages[s];
         return (
           <tr key={s}>
@@ -32,8 +32,10 @@ export function StageSummaryTable({ stages }: { stages: Record<Stage, StageStats
 }
 
 /** Priority / status counts per stage. `split` (from a fresh analysis) adds the product breakdown. */
-export function PriorityTables({ stages, split }: { stages: Record<Stage, StageStats>; split?: Partial<Record<Stage, PriorityRow[]>> }) {
-  const codes = STAGES.filter((s) => STAGE_LABELS[s]);
+export function PriorityTables({ stages, split, stageOrder = STAGES }: {
+  stages: Record<Stage, StageStats>; split?: Partial<Record<Stage, PriorityRow[]>>; stageOrder?: readonly Stage[];
+}) {
+  const codes = stageOrder.filter((s) => STAGE_LABELS[s]);
   return (
     <div className="grid gap-6 lg:grid-cols-2">
       {codes.map((s) => {
@@ -76,17 +78,17 @@ export function PriorityTables({ stages, split }: { stages: Record<Stage, StageS
 const BUCKET_ROWS: [string, string][] = [["A", "Bucket A"], ["B", "Bucket B"], ["C", "Bucket C"], ["D", "Bucket D"],
   ["other", "Other bucket"], ["not_in_bucket", "Not in bucket"]];
 
-export function BucketFunnelTable({ stages }: { stages: Record<Stage, StageStats> }) {
+export function BucketFunnelTable({ stages, stageOrder = STAGES }: { stages: Record<Stage, StageStats>; stageOrder?: readonly Stage[] }) {
   return (
     <>
       <p className="mb-3 text-sm text-muted">Academy candidates only. Each column adds up to that stage's Academy total.</p>
-      <Table head={["Bucket", ...STAGES.map((s) => <Th num key={s}>{s}</Th>), <Th num>SP % of TA</Th>, <Th num>TR cleared at SP</Th>]}>
+      <Table head={["Bucket", ...stageOrder.map((s) => <Th num key={s}>{s}</Th>), <Th num>SP % of TA</Th>, <Th num>TR cleared at SP</Th>]}>
         {BUCKET_ROWS.map(([key, label]) => {
           const c = (s: Stage) => stages[s]?.buckets?.[key]?.candidates ?? 0;
           return (
             <tr key={key}>
               <Td className="font-medium">{label}</Td>
-              {STAGES.map((s) => <Td num key={s}>{num(c(s))}</Td>)}
+              {stageOrder.map((s) => <Td num key={s}>{num(c(s))}</Td>)}
               <Td num className="font-semibold">{pct(ratio(c("SP"), c("TA")))}</Td>
               <Td num>{num(stages.SP?.buckets?.[key]?.tr_cleared ?? 0)}</Td>
             </tr>

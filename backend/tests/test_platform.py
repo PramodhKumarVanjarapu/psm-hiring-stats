@@ -116,9 +116,9 @@ def test_analysis_needs_pools_then_runs_and_saves(client):
     a = analyse(client, editor)
     assert a["status"] == "done", a["message"]
     st = a["preview"]["stages"]
-    assert [st[s]["unique"] for s in ("TA", "RS", "SC", "AS", "SP")] == [10, 5, 3, 0, 2]
-    assert a["preview"]["priority_tables"]["SC"][0] == {"label": "Select", "candidates": 1, "academy": 0,
-                                                        "intensive": 1, "external": 0}
+    assert a["preview"]["sheet_stages"] == ["TA", "SP"]
+    assert [st[s]["unique"] for s in ("TA", "RS", "SC", "AS", "SP")] == [10, 0, 0, 0, 2]
+    assert a["preview"]["priority_tables"]["SP"][0]["candidates"] == 1
     assert st["TA"]["buckets"]["A"]["candidates"] >= 0 and st["TA"]["intensive"] == 5
 
     out = client.post(f"/api/v1/analyses/{a['id']}/save", headers=editor).json()
@@ -127,6 +127,131 @@ def test_analysis_needs_pools_then_runs_and_saves(client):
     assert again["status"] == "already_saved"
     job = client.get("/api/v1/jobs/N-1", headers=editor).json()
     assert job["company"] == "Nubra" and job["latest_stats"]["stages"]["SP"]["unique"] == 2
+
+
+def test_edit_manual_job_stages_and_keep_them_on_sheet_import(client, monkeypatch):
+    upload_pools(client)
+    editor = make_user(client, "stages@x.com", "editor")
+    viewer = make_user(client, "stages-view@x.com", "viewer")
+    original = analyse(client, editor)
+    assert client.post(f"/api/v1/analyses/{original['id']}/save", headers=editor).status_code == 200
+    sid = client.db.students.find_one({"mobile": P[-1][1]})["_id"]
+    path = f"/api/v1/jobs/N-1/candidates/{sid}/stage"
+    assert client.patch(path, json={"stage": "SC", "value": "Select"}, headers=viewer).status_code == 403
+    assert client.patch(path, json={"stage": "TA", "value": "Select"}, headers=editor).status_code == 422
+    assert client.patch(path, json={"stage": "AS", "value": "Hold"}, headers=editor).status_code == 422
+    for stage, value in (("RS", "P2"), ("SC", "Hold"), ("AS", "P1")):
+        result = client.patch(path, json={"stage": stage, "value": value}, headers=editor)
+        assert result.status_code == 200 and result.json()["stages"][stage] == value
+    latest = client.get("/api/v1/jobs/N-1", headers=viewer).json()["latest_stats"]["stages"]
+    assert [latest[s]["unique"] for s in ("TA", "RS", "SC", "AS", "SP")] == [10, 1, 1, 1, 2]
+    assert latest["SC"]["priority"] == {"Hold": 1}
+    filtered = client.get("/api/v1/jobs/N-1/candidates", params={"stage": "AS", "label": "P1"}, headers=viewer).json()
+    assert filtered["total"] == 1 and filtered["items"][0]["student_id"] == sid
+    unchanged = client.post("/api/v1/jobs/N-1/sync", headers=editor).json()
+    report = client.get(f"/api/v1/analyses/{unchanged['id']}", headers=editor).json()
+    assert report["status"] == "unchanged", report
+
+    ta = WS("TA", [HDR + ["Job ID"], *[row + ["N-1"] for row in P[:-1]]])
+    extra = ["Stage-only student", "9876543299", "other@x.com", "http://r/99"]
+    rs = WS("RS", [HDR + ["Priority"], P[0] + ["P1"], extra + ["P1"]])
+    refreshed = Book(BOOK.title, [ta, rs, *BOOK.tabs[2:]])
+    monkeypatch.setattr(FakeClient, "open_by_url", lambda self, url: refreshed)
+    new = analyse(client, editor)
+    assert client.post(f"/api/v1/analyses/{new['id']}/save", headers=editor).status_code == 200
+    assert not client.db.students.find_one({"mobile": extra[1]})
+    app = client.db.applications.find_one({"job_key": "N-1", "student_id": sid})
+    assert {s: app["stages"][s] for s in ("RS", "SC", "AS")} == {"RS": "P2", "SC": "Hold", "AS": "P1"}
+    assert client.patch(path, json={"stage": "AS", "value": None}, headers=editor).status_code == 200
+    latest = client.get("/api/v1/jobs/N-1", headers=editor).json()["latest_stats"]["stages"]
+    assert latest["AS"]["unique"] == 0 and latest["SC"]["unique"] == 1
+    assert client.db.applications.find_one({"_id": app["_id"]})["furthest_stage"] == "SC"
+
+
+def test_analysis_can_start_before_profiles_are_shared(client, monkeypatch):
+    upload_pools(client)
+    monkeypatch.setattr(FakeClient, "open_by_url", lambda self, url: Book(BOOK.title, [BOOK.tabs[0], BOOK.tabs[-1]]))
+    analysis = analyse(client, client.A)
+    assert analysis["status"] == "done"
+    assert analysis["preview"]["stages"]["TA"]["unique"] == 10
+    assert analysis["preview"]["stages"]["SP"]["present"] is False
+
+
+def test_bulk_stage_upload_checks_candidates_before_applying(client):
+    editor = make_user(client, "bulk@x.com", "editor")
+    viewer = make_user(client, "bulk-view@x.com", "viewer")
+    save(client, run("J1", [rec("TA", P[0][1], name="First"), rec("TA", P[1][1], name="Second"),
+                            rec("SP", P[3][1], name="Shared only", label="P1")]))
+    save(client, run("OTHER", [rec("TA", P[2][1], name="Another job")]))
+    path = "/api/v1/jobs/J1/stage-upload"
+    first = client.db.students.find_one({"mobile": P[0][1]})["_id"]
+    second = client.db.students.find_one({"mobile": P[1][1]})["_id"]
+
+    invalid = {"stage": "SC", "text": f"Mobile Number,Status\n+91 {P[0][1]},Select\n{P[0][1]},Hold\n{P[2][1]},Select"}
+    assert client.post(path, json=invalid, headers=viewer).status_code == 403
+    preview = client.post(path, json=invalid, headers=editor).json()
+    assert (preview["ready"], preview["errors"]) == (1, 1)
+    assert [item["outcome"] for item in preview["items"]] == ["ready", "error", "skipped"]
+    blocked = client.post(path, json={**invalid, "preview_token": preview["preview_token"]}, headers=editor)
+    assert blocked.status_code == 409
+    assert client.db.applications.find_one({"_id": f"J1:{first}"})["stages"]["SC"] is None
+
+    assignments = (
+        ("RS", f"Mobile Number,Priority\n+91 {P[0][1]},P2\n{P[1][1]},P1\n{P[0][1]}.0,P2\n{P[2][1]},P1\n{P[3][1]},P1", None),
+        ("SC", f"Student ID\tStatus\n{first}\tSelected\n{second}\tOn hold", None),
+        ("AS", f"{P[0][1]}\n{P[1][1]}\n{P[3][1]}", "P3"),
+    )
+    for stage, text, default in assignments:
+        batch = {"stage": stage, "text": text, "default_status": default}
+        preview = client.post(path, json=batch, headers=editor).json()
+        assert preview["ready"] == 2 and preview["errors"] == 0
+        if stage == "RS":
+            assert [item["message"] for item in preview["items"][2:]] == [
+                "Duplicate row", "Not in this job's TA list", "Not in this job's TA list",
+            ]
+        assert client.db.applications.find_one({"_id": f"J1:{first}"})["stages"][stage] is None
+        payload = {**batch, "preview_token": preview["preview_token"]}
+        assert client.post(path, json=payload, headers=editor).json() == {"updated": 2}
+        assert client.post(path, json=payload, headers=editor).json() == {"updated": 0}
+    report = client.get("/api/v1/jobs/J1", headers=editor).json()["latest_stats"]["stages"]
+    assert [report[stage]["unique"] for stage in ("RS", "SC", "AS")] == [2, 2, 2]
+    assert report["SC"]["priority"] == {"Select": 1, "Hold": 1}
+    shared_only = client.db.students.find_one({"mobile": P[3][1]})["_id"]
+    shared_app = client.db.applications.find_one({"_id": f"J1:{shared_only}"})
+    assert all(shared_app["stages"][stage] is None for stage in ("RS", "SC", "AS"))
+
+    clear = {"stage": "AS", "text": f"Student ID,Status\n{first},Clear"}
+    preview = client.post(path, json=clear, headers=editor).json()
+    unrelated = {"stage": "AS", "value": "P1"}
+    assert client.patch(f"/api/v1/jobs/J1/candidates/{first}/stage", json=unrelated, headers=editor).status_code == 200
+    assert client.post(path, json={**clear, "preview_token": preview["preview_token"]}, headers=editor).status_code == 409
+    latest = client.post(path, json=clear, headers=editor).json()
+    assert client.post(path, json={**clear, "preview_token": latest["preview_token"]}, headers=editor).json() == {"updated": 1}
+    app = client.db.applications.find_one({"_id": f"J1:{first}"})
+    assert app["stages"]["AS"] is None and app["furthest_stage"] == "SC"
+
+
+def test_shortlisting_remarks_describe_the_job_and_survive_sync(client):
+    upload_pools(client)
+    editor = make_user(client, "remarks@x.com", "editor")
+    viewer = make_user(client, "remarks-view@x.com", "viewer")
+    save(client, run("N-1", [rec("TA", P[0][1])]))
+    save(client, run("J2", [rec("TA", P[0][1])]))
+    base = "/api/v1/jobs/N-1"
+    path = base + "/remarks"
+    payload = {"previous": "", "remarks": "Shortlisted candidates with a relevant portfolio.\nScreening pass required."}
+    assert client.patch(path, json=payload, headers=viewer).status_code == 403
+    assert client.patch(path, json=payload, headers=editor).json()["shortlisting_remarks"] == payload["remarks"]
+    assert client.patch(path, json={**payload, "remarks": "Stale change"}, headers=editor).status_code == 409
+    assert client.get("/api/v1/jobs/J2", headers=viewer).json()["shortlisting_remarks"] == ""
+
+    sync = client.post(base + "/sync", headers=editor).json()
+    assert client.post(f"/api/v1/analyses/{sync['id']}/save", headers=editor).status_code == 200
+    assert client.get(base, headers=viewer).json()["shortlisting_remarks"] == payload["remarks"]
+    candidates = client.get(base + "/candidates", headers=viewer, params={"stage": "SP"}).json()["items"]
+    assert candidates and all("remarks" not in candidate for candidate in candidates)
+    cleared = client.patch(path, json={"previous": payload["remarks"], "remarks": ""}, headers=editor)
+    assert cleared.json()["shortlisting_remarks"] == ""
 
 
 def test_analysis_permission_error_is_friendly(client):

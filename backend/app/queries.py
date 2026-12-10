@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 
 from .normalize import STAGES, job_key, norm_email, norm_mobile, norm_user_id, now_utc
-from .service import write_lock
+from .service import RunMismatch, write_lock
 
 BUCKETS = ("A", "B", "C", "D")
 
@@ -50,7 +50,8 @@ def get_job(db, job_id: str) -> dict | None:
     if not j:
         return None
     stats = _latest_stats(db, jkey)
-    return {**_job_out(j), "latest_stats": _stats_out(stats) if stats else None}
+    return {**_job_out(j), "latest_stats": _stats_out(stats) if stats else None,
+            "shortlisting_remarks": j.get("shortlisting_remarks") or ""}
 
 
 def _stats_out(d: dict) -> dict:
@@ -74,6 +75,21 @@ def update_job(db, job_id: str, company: str | None, role: str | None) -> dict |
         db.jobs.update_one({"_id": jkey}, {"$set": {**fields, "updated_at": now_utc()}})
         db.job_stats.update_many({"job_key": jkey}, {"$set": fields})
     return get_job(db, job_id)
+
+
+def update_job_remarks(db, job_id: str, remarks: str, previous: str) -> dict:
+    match = {"_id": job_key(job_id)}
+    remarks = remarks.strip()
+    with write_lock(db):
+        job = db.jobs.find_one(match, {"shortlisting_remarks": 1})
+        if not job:
+            raise LookupError("Job not found.")
+        current = job.get("shortlisting_remarks") or ""
+        if current != previous and current != remarks:
+            raise RunMismatch("The job remarks changed while you were editing. Cancel and review the latest remarks.")
+        if current != remarks:
+            db.jobs.update_one(match, {"$set": {"shortlisting_remarks": remarks, "updated_at": now_utc()}})
+    return {"shortlisting_remarks": remarks}
 
 
 def delete_job(db, job_id: str) -> dict | None:

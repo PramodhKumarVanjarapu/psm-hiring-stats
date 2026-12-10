@@ -14,7 +14,6 @@ export function SheetSyncButton({ source, label = "Sync from sheet" }: { source:
     mutationFn: () => api<Analysis>(path, { method: "POST" }),
     onSuccess: (next) => {
       qc.setQueryData(["analysis", next.id], next);
-      void qc.invalidateQueries({ queryKey: ["analyses"] });
       nav(`/analyses/${next.id}`);
     },
   });

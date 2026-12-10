@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import secrets
+from collections import Counter
 from contextlib import contextmanager
 from datetime import timedelta
 
@@ -10,9 +11,9 @@ from pymongo.errors import DuplicateKeyError
 
 from .config import settings
 from .identity import Conflict, StudentResolver, group_records
-from .normalize import (STAGES, as_utc, better_category, better_label, furthest_stage, job_key,
-                        now_utc)
-from .schemas import RunIn
+from .normalize import (MANUAL_STAGE_LABELS, SHEET_STAGES, STAGES, as_utc, better_category,
+                        better_label, furthest_stage, job_key, now_utc)
+from .schemas import RunIn, StageStats
 
 
 class SaveBusy(Exception):
@@ -92,13 +93,14 @@ def save_run(db, run: RunIn, *, analysis_id: str | None = None, keep_missing_app
         existing = db.job_stats.find_one({"_id": run.run_id})  # saved while we waited?
         if existing:
             return _duplicate_response(existing)
-        return _save_locked(db, run, jkey, run_at, now, keep_missing_applications)
+        return _save_locked(db, run, jkey, run_at, now, keep_missing_applications, sheet_run=analysis_id is not None)
     finally:
         release_lock(db, token)
 
 
-def _resolve_run(db, run: RunIn, run_at, now):
-    people, payload_conflicts, skipped = group_records(run.candidates)
+def _resolve_run(db, run: RunIn, run_at, now, *, sheet_run: bool):
+    rows = [row for row in run.candidates if row.stage in SHEET_STAGES] if sheet_run else run.candidates
+    people, payload_conflicts, skipped = group_records(rows)
     resolver = StudentResolver(db, run_at, now)
     resolver.load(people)
     person_ids = [resolver.resolve(p) for p in people]
@@ -123,19 +125,93 @@ def _resolve_run(db, run: RunIn, run_at, now):
     return resolver, apps, conflicts, len(people), skipped
 
 
-def _application_details(app: dict) -> dict:
+def _application_details(app: dict, stored: dict, *, sheet_run: bool) -> dict:
+    stages = dict(app["stages"])
+    if sheet_run:
+        stages.update({stage: stored.get("stages", {}).get(stage) for stage in MANUAL_STAGE_LABELS})
+    overrides = stored.get("manual_stages", {})
+    stages.update(overrides)
     return {
-        "stages": app["stages"], "furthest_stage": furthest_stage(app["stages"]),
+        "stages": stages, "furthest_stage": furthest_stage(stages),
         "category_at_run": app["category"], "product_at_run": app["product"],
         "bucket_at_run": app["bucket"], "tr_cleared_at_run": app["tr_cleared"],
     }
+
+
+def _manual_stage_stats(stages: dict, applications: list[dict]) -> dict:
+    result = dict(stages)
+    ta = stages.get("TA", {}).get("unique", 0)
+    for stage in MANUAL_STAGE_LABELS:
+        rows = [app for app in applications if app.get("stages", {}).get(stage) is not None]
+        categories = Counter(app.get("category_at_run") or "External" for app in rows)
+        priority = Counter(app["stages"][stage] for app in rows)
+        buckets = {key: {"candidates": 0, "tr_cleared": 0} for key in ("A", "B", "C", "D", "other", "not_in_bucket")}
+        academy_tr = 0
+        for app in rows:
+            if app.get("category_at_run") != "Academy":
+                continue
+            bucket = app.get("bucket_at_run")
+            key = bucket if bucket in ("A", "B", "C", "D") else "other" if bucket else "not_in_bucket"
+            cleared = int(bool(app.get("tr_cleared_at_run")))
+            buckets[key]["candidates"] += 1
+            buckets[key]["tr_cleared"] += cleared
+            academy_tr += cleared
+        result[stage] = StageStats(
+            present=True, rows=len(rows), unique=len(rows), academy=categories["Academy"],
+            intensive=categories["Intensive"], external=categories["External"],
+            academy_in_bucket=sum(buckets[key]["candidates"] for key in ("A", "B", "C", "D")),
+            tr_cleared=sum(bool(app.get("tr_cleared_at_run")) for app in rows), academy_tr_cleared=academy_tr,
+            pct_of_ta=round(100 * len(rows) / ta, 1) if ta else 0.0, buckets=buckets, priority=dict(priority),
+        ).model_dump()
+    previous = ta
+    for stage in STAGES[1:]:
+        stats = result.get(stage, {})
+        n = stats.get("unique", 0)
+        result[stage] = {**stats, "pct_of_prev": round(100 * n / previous, 1) if previous else 0.0}
+        if stats.get("present"):
+            previous = n
+    return result
+
+
+def set_candidate_stage(db, jid: str, sid: str, stage: str, value: str | None) -> dict:
+    if stage not in MANUAL_STAGE_LABELS or (value is not None and value not in MANUAL_STAGE_LABELS[stage]):
+        raise ValueError("Choose a valid status for this stage.")
+    jkey = job_key(jid)
+    with write_lock(db):
+        job = db.jobs.find_one({"_id": jkey})
+        match = {"job_key": jkey, "student_id": sid}
+        app = db.applications.find_one(match)
+        if not job or not app:
+            raise LookupError("Candidate not found for this job.")
+        write_candidate_stage_batch(db, job, stage, [(app, value)])
+    return {"student_id": sid, "stages": {**app.get("stages", {}), stage: value}}
+
+
+def write_candidate_stage_batch(db, job: dict, stage: str, changes: list[tuple[dict, str | None]]) -> int:
+    """Write the validated changes under the caller's save lock, then refresh the funnel once."""
+    now = now_utc()
+    operations = [
+        UpdateOne({"_id": app["_id"]}, {"$set": {
+            f"stages.{stage}": value, f"manual_stages.{stage}": value,
+            "furthest_stage": furthest_stage({**app.get("stages", {}), stage: value}), "updated_at": now,
+        }})
+        for app, value in changes
+    ]
+    for start in range(0, len(operations), 1000):
+        db.applications.bulk_write(operations[start:start + 1000], ordered=True)
+    latest = db.job_stats.find_one({"_id": job["latest_run_id"]}) if job.get("latest_run_id") else None
+    if latest:
+        apps = list(db.applications.find({"job_key": job["_id"]}))
+        stats = _manual_stage_stats(latest["stages"], apps)
+        db.job_stats.update_one({"_id": latest["_id"]}, {"$set": {"stages": stats}})
+    return len(operations)
 
 
 def sync_changes(db, run: RunIn) -> dict:
     """Compare the fetched sheet with persisted profiles without writing either."""
     jkey = job_key(run.job_id)
     now = now_utc()
-    resolver, apps, conflicts, _, _ = _resolve_run(db, run, as_utc(run.run_at) or now, now)
+    resolver, apps, conflicts, _, _ = _resolve_run(db, run, as_utc(run.run_at) or now, now, sheet_run=True)
     stored = {}
     for app in db.applications.find({"job_key": jkey}):
         sid = resolver.final_id(app["student_id"])
@@ -144,22 +220,28 @@ def sync_changes(db, run: RunIn) -> dict:
     added = apps.keys() - stored.keys()
     changed = resolver.changed_profiles()
     for sid in apps.keys() & stored.keys():
-        if any(stored[sid].get(field) != value for field, value in _application_details(apps[sid]).items()):
+        details = _application_details(apps[sid], stored[sid], sheet_run=True)
+        if any(stored[sid].get(field) != value for field, value in details.items()):
             changed.add(sid)
     recorded_conflicts = db.identity_conflicts.count_documents({
         "_id": {"$in": list(conflicts)}, "job_ids": run.job_id,
     })
     latest = db.job_stats.find_one({"job_key": jkey}, {"stages": 1}, sort=[("run_at", -1)])
+    current = (latest or {}).get("stages", {})
+    imported_stats = {s: run.stages[s].model_dump() for s in SHEET_STAGES}
     return {
         "profiles_added": len(added),
         "profiles_updated": len(changed - added),
         "students_merged": len(resolver.merged_in_db),
         "identity_conflicts": len(conflicts) - recorded_conflicts,
-        "report_changed": (latest or {}).get("stages") != {s: run.stages[s].model_dump() for s in STAGES},
+        "report_changed": any(
+            any(current.get(stage, {}).get(key) != value for key, value in stats.items() if key != "pct_of_prev")
+            for stage, stats in imported_stats.items()
+        ),
     }
 
 
-def _save_locked(db, run: RunIn, jkey: str, run_at, now, keep_missing_applications: bool) -> dict:
+def _save_locked(db, run: RunIn, jkey: str, run_at, now, keep_missing_applications: bool, *, sheet_run: bool) -> dict:
     warnings: list[str] = []
     job = db.jobs.find_one({"_id": jkey})
     if keep_missing_applications and not job:
@@ -175,7 +257,7 @@ def _save_locked(db, run: RunIn, jkey: str, run_at, now, keep_missing_applicatio
         warnings.append("This Job ID was saved before from a different sheet link. "
                         "Check that the Job ID is correct.")
 
-    resolver, apps, all_conflicts, people_count, skipped = _resolve_run(db, run, run_at, now)
+    resolver, apps, all_conflicts, people_count, skipped = _resolve_run(db, run, run_at, now, sheet_run=sheet_run)
     if skipped:
         warnings.append(f"{skipped} row(s) had no mobile, email or user id and were skipped.")
     try:
@@ -184,17 +266,27 @@ def _save_locked(db, run: RunIn, jkey: str, run_at, now, keep_missing_applicatio
         raise IdentityClash(f"A student key was written by another process: {exc}") from exc
 
     added = removed = 0
+    stage_stats = {s: run.stages[s].model_dump() for s in STAGES}
     if is_newest:
+        stored = {app["student_id"]: app for app in db.applications.find({"job_key": jkey})}
         ops = [ReplaceOne({"_id": f"{jkey}:{sid}"}, {
             "_id": f"{jkey}:{sid}", "job_key": jkey, "job_id": run.job_id, "student_id": sid,
-            **_application_details(a),
+            **_application_details(a, stored.get(sid, {}), sheet_run=sheet_run),
+            "manual_stages": stored.get(sid, {}).get("manual_stages", {}),
+            **({"remarks": stored[sid]["remarks"]} if stored.get(sid, {}).get("remarks") else {}),
             "run_id": run.run_id, "run_at": run_at, "updated_at": now,
         }, upsert=True) for sid, a in apps.items()]
         for i in range(0, len(ops), 1000):
             added += db.applications.bulk_write(ops[i:i + 1000], ordered=False).upserted_count
         # Students who were in the old run of this job but not in this one.
         if not keep_missing_applications:
-            removed = db.applications.delete_many({"job_key": jkey, "run_id": {"$ne": run.run_id}}).deleted_count
+            field = "stages" if sheet_run else "manual_stages"
+            removed = db.applications.delete_many({
+                "job_key": jkey, "run_id": {"$ne": run.run_id}, "remarks": {"$in": [None, ""]},
+                **{f"{field}.{stage}": None for stage in MANUAL_STAGE_LABELS},
+            }).deleted_count
+        if sheet_run or any(app.get("manual_stages") for app in stored.values()):
+            stage_stats = _manual_stage_stats(stage_stats, list(db.applications.find({"job_key": jkey})))
 
     # 3. Conflicts (each one is stored once and counted every time it shows up again).
     _record_conflicts(db, all_conflicts.values(), run.job_id, now)
@@ -213,7 +305,7 @@ def _save_locked(db, run: RunIn, jkey: str, run_at, now, keep_missing_applicatio
         "_id": run.run_id, "job_key": jkey, "job_id": run.job_id, "company": company, "role": role,
         "sheet_url": run.sheet_url, "sheet_title": run.sheet_title, "tr_rule": run.tr_rule,
         "run_at": run_at, "saved_at": now, "is_latest": is_newest,
-        "stages": {s: run.stages[s].model_dump() for s in STAGES},
+        "stages": stage_stats,
         "save_summary": summary,
     })
     if is_newest:
