@@ -5,3 +5,6 @@ __pycache__/
 .pytest_cache/
 *.pyc
 venv/
+tech-cache.db*
+tech-cache.json*
+app/vendor/resume_tool/logs/

@@ -16,7 +16,7 @@ from .auth import ensure_admin
 from .config import settings
 from .db import ensure_indexes, get_db
 from .interviews import TrackerError
-from .routers import analyses, auth, interviews, jobs, reports, settings as settings_router, students
+from .routers import analyses, auth, interviews, jobs, reports, settings as settings_router, shortlists, students
 
 log = logging.getLogger("analytics-api")
 
@@ -42,7 +42,7 @@ app.add_middleware(
 )
 
 for r in (auth.router, analyses.router, jobs.router, students.router, reports.router, settings_router.router,
-          interviews.router):
+          interviews.router, shortlists.router):
     app.include_router(r)
 
 

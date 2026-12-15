@@ -82,6 +82,21 @@ def analyse(client, headers, url="https://docs.google.com/spreadsheets/d/abc", j
     return client.get(f"/api/v1/analyses/{r.json()['id']}", headers=headers).json()
 
 
+def upload_sp(client, base, headers, mobiles, number=None, priority=None):
+    path = base + "/stage-upload"
+    destination = {"mode": "new"} if number is None else {"mode": "append", "number": number}
+    body = {"stage": "SP", "text": "\n".join(mobiles), "default_status": priority, "batch_destination": destination}
+    response = client.post(path, json=body, headers=headers)
+    assert response.status_code == 200, response.text
+    preview = response.json()
+    assert preview["errors"] == 0
+    saved = client.post(path, json={**body, "preview_token": preview["preview_token"], "upload_id": preview["upload_id"]},
+                        headers=headers)
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["updated"] == preview["ready"]
+    return preview, saved.json()
+
+
 # ---- login + roles ------------------------------------------------------------------ #
 def test_login_and_roles(client):
     assert client.post("/api/v1/auth/login", json={"email": "admin@x.com", "password": "nope"}).status_code == 401
@@ -116,9 +131,8 @@ def test_analysis_needs_pools_then_runs_and_saves(client):
     a = analyse(client, editor)
     assert a["status"] == "done", a["message"]
     st = a["preview"]["stages"]
-    assert a["preview"]["sheet_stages"] == ["TA", "SP"]
-    assert [st[s]["unique"] for s in ("TA", "RS", "SC", "AS", "SP")] == [10, 0, 0, 0, 2]
-    assert a["preview"]["priority_tables"]["SP"][0]["candidates"] == 1
+    assert a["preview"]["sheet_stages"] == ["TA"]
+    assert [st[s]["unique"] for s in ("TA", "RS", "SC", "AS", "SP")] == [10, 0, 0, 0, 0]
     assert st["TA"]["buckets"]["A"]["candidates"] >= 0 and st["TA"]["intensive"] == 5
 
     out = client.post(f"/api/v1/analyses/{a['id']}/save", headers=editor).json()
@@ -126,7 +140,7 @@ def test_analysis_needs_pools_then_runs_and_saves(client):
     again = client.post(f"/api/v1/analyses/{a['id']}/save", headers=editor).json()
     assert again["status"] == "already_saved"
     job = client.get("/api/v1/jobs/N-1", headers=editor).json()
-    assert job["company"] == "Nubra" and job["latest_stats"]["stages"]["SP"]["unique"] == 2
+    assert job["company"] == "Nubra" and job["latest_stats"]["stages"]["SP"]["unique"] == 0
 
 
 def test_edit_manual_job_stages_and_keep_them_on_sheet_import(client, monkeypatch):
@@ -144,7 +158,7 @@ def test_edit_manual_job_stages_and_keep_them_on_sheet_import(client, monkeypatc
         result = client.patch(path, json={"stage": stage, "value": value}, headers=editor)
         assert result.status_code == 200 and result.json()["stages"][stage] == value
     latest = client.get("/api/v1/jobs/N-1", headers=viewer).json()["latest_stats"]["stages"]
-    assert [latest[s]["unique"] for s in ("TA", "RS", "SC", "AS", "SP")] == [10, 1, 1, 1, 2]
+    assert [latest[s]["unique"] for s in ("TA", "RS", "SC", "AS", "SP")] == [10, 1, 1, 1, 0]
     assert latest["SC"]["priority"] == {"Hold": 1}
     filtered = client.get("/api/v1/jobs/N-1/candidates", params={"stage": "AS", "label": "P1"}, headers=viewer).json()
     assert filtered["total"] == 1 and filtered["items"][0]["student_id"] == sid
@@ -235,7 +249,7 @@ def test_shortlisting_remarks_describe_the_job_and_survive_sync(client):
     upload_pools(client)
     editor = make_user(client, "remarks@x.com", "editor")
     viewer = make_user(client, "remarks-view@x.com", "viewer")
-    save(client, run("N-1", [rec("TA", P[0][1])]))
+    save(client, run("N-1", [rec("TA", P[0][1]), rec("SP", P[0][1], label="P1")]))
     save(client, run("J2", [rec("TA", P[0][1])]))
     base = "/api/v1/jobs/N-1"
     path = base + "/remarks"
@@ -252,6 +266,415 @@ def test_shortlisting_remarks_describe_the_job_and_survive_sync(client):
     assert candidates and all("remarks" not in candidate for candidate in candidates)
     cleared = client.patch(path, json={"previous": payload["remarks"], "remarks": ""}, headers=editor)
     assert cleared.json()["shortlisting_remarks"] == ""
+
+
+def test_sharing_batch_can_confirm_sp_matches_without_stage_results(client):
+    rows = [rec("TA", P[0][1]), rec("SP", P[0][1], label="P1"), rec("TA", P[1][1])]
+    save(client, run("J1", rows))
+    base = "/api/v1/jobs/J1"
+    path = base + "/sharing-batches"
+    assert client.post(path, headers=client.A).json()["number"] == 2
+
+    save(client, run("J1", [*rows, rec("SP", P[1][1], label="P2")], run_at="2026-11-07T10:00:00Z"))
+    upload_pools(client)
+    sync = client.post(base + "/sync", headers=client.A).json()
+    saved = client.post(f"/api/v1/analyses/{sync['id']}/save", headers=client.A)
+    assert saved.status_code == 200, saved.text
+    added = client.post(path + "/2/candidates", json={"text": None}, headers=client.A)
+    assert added.json() == {"added": 1, "matched": 1}
+    draft = client.get(path, headers=client.A).json()["batches"][1]
+    member = draft["members"][0]
+    assert member["screening"] == {} and member["history"] == []
+
+    result = client.post(path + "/2/confirm", json={
+        "student_ids": [member["student_id"]], "shared_on": "2026-11-11",
+    }, headers=client.A)
+    assert result.status_code == 200, result.text
+    assert result.json()["shared"] == {"existing": 1}
+    assert result.json()["members"][0]["screening"] == {}
+    assert client.get(base + "/candidates", params={"stage": "SP"}, headers=client.A).json()["total"] == 2
+
+
+def test_sharing_batches_keep_mixed_ta_and_screening_history(client, monkeypatch):
+    upload_pools(client)
+    people = [[f"Batch student {i}", f"900000{i:04d}", f"batch{i}@example.com", f"http://r/{i}"] for i in range(28)]
+
+    def book(ta, sp):
+        return Book("Batch workflow", [
+            WS("TA", [HDR + ["Job ID"]] + [people[i] + ["N-1"] for i in ta]),
+            WS("SP", [HDR + ["Priority"]] + [people[i] + ["P1"] for i in sp]),
+        ])
+
+    current = book(range(22), range(15))
+    monkeypatch.setattr(FakeClient, "open_by_url", lambda self, url: current)
+    analysis = analyse(client, client.A)
+    assert client.post(f"/api/v1/analyses/{analysis['id']}/save", headers=client.A).status_code == 200
+    base = "/api/v1/jobs/N-1"
+    path = base + "/sharing-batches"
+    _, initial = upload_sp(client, base, client.A, [row[1] for row in people[:15]])
+    assert initial["batch_number"] == 1
+    pending = client.get(path, headers=client.A).json()["pending_sp"]
+    confirmed = client.post(path + "/1/confirm", headers=client.A, json={
+        "student_ids": [row["student_id"] for row in pending], "shared_on": "2026-11-11",
+    })
+    assert confirmed.status_code == 200, confirmed.text
+    report = client.get(path, headers=client.A).json()
+    assert report["shared_total"] == 15 and report["batches"][0]["number"] == 1
+    assert client.post(path, headers=client.A).json()["number"] == 2
+    assert client.post(path, headers=client.A).json()["number"] == 2
+
+    def upload(indexes, status, number=2):
+        payload = {"batch_number": number, "stage": "SC", "default_status": status,
+                   "text": "\n".join(people[i][1] for i in indexes)}
+        preview = client.post(base + "/stage-upload", json=payload, headers=client.A)
+        assert preview.status_code == 200, preview.text
+        applied = client.post(base + "/stage-upload", json={**payload, "preview_token": preview.json()["preview_token"]},
+                              headers=client.A)
+        assert applied.status_code == 200, applied.text
+        return applied.json()["updated"]
+
+    def sync():
+        response = client.post(base + "/sync", headers=client.A)
+        aid = response.json()["id"]
+        result = client.get(f"/api/v1/analyses/{aid}", headers=client.A).json()
+        if result["status"] != "unchanged":
+            saved = client.post(f"/api/v1/analyses/{aid}/save", headers=client.A)
+            assert saved.status_code == 200, saved.text
+
+    assert upload(range(15, 20), "Select") == 5
+    assert upload(range(20, 22), "Hold") == 2
+    current = book(range(27), [*range(20), 22, 23, 24, 27])
+    sync()
+    assert upload(range(22, 25), "Select") == 3
+    assert upload(range(25, 27), "Reject") == 2
+    indexes = [*range(20), 22, 23, 24, 27]
+    review, _ = upload_sp(client, base, client.A, [people[i][1] for i in indexes], number=2, priority="P1")
+    assert review["items"][-1]["message"] == "Not in this job's TA list"
+    before = client.get(path, headers=client.A).json()
+    assert before["shared_total"] == 15
+    assert before["sp_without_ta"] == 0
+    assert before["batches"][1]["considered"] == {"existing": 7, "new": 5}
+    assert len(before["pending_sp"]) == 8
+    assert client.get(base + "/candidates", params={"stage": "SP"}, headers=client.A).json()["total"] == 15
+
+    selected = [row["student_id"] for row in before["pending_sp"]]
+    body = {"student_ids": selected, "shared_on": "2026-11-11", "remarks": "Screening passed for the selected profiles."}
+    confirmed = client.post(path + "/2/confirm", json=body, headers=client.A)
+    assert confirmed.status_code == 200, confirmed.text
+    assert confirmed.json()["shared"] == {"existing": 5, "new": 3}
+    assert confirmed.json()["remarks"] == body["remarks"]
+    assert len(confirmed.json()["members"]) == 12
+    repeated = client.post(path + "/2/confirm", json=body, headers=client.A)
+    assert repeated.status_code == 200, repeated.text
+    after = client.get(path, headers=client.A).json()
+    assert after["shared_total"] == 23 and after["pending_sp"] == []
+    assert client.get(base + "/candidates", params={"stage": "SP", "sharing_batch": 2},
+                      headers=client.A).json()["total"] == 8
+    assert client.get(base, headers=client.A).json()["latest_stats"]["stages"]["SP"]["unique"] == 23
+
+    assert client.post(path, headers=client.A).json()["number"] == 3
+    added = client.post(path + "/3/candidates", json={"text": people[20][1]}, headers=client.A)
+    assert added.json() == {"added": 1, "matched": 1}
+    sid = client.db.students.find_one({"mobile": people[20][1]})["_id"]
+    reused = client.post(path + "/3/reuse", json={"student_id": sid}, headers=client.A)
+    assert reused.json() == {"reused": 1}
+    assert upload([20], "Select", number=3) == 1
+    member = client.get(path, headers=client.A).json()["batches"][-1]["members"][0]
+    assert member["history"][0]["from_batch"] == 2 and member["history"][0]["outcome"] == "Hold"
+    assert member["screening"]["SC"]["outcome"] == "Select"
+
+    current = book(range(27), [20])
+    sync()
+    assert client.get(path, headers=client.A).json()["pending_sp"] == []
+    upload_sp(client, base, client.A, [people[20][1]], number=3)
+    final = client.get(path, headers=client.A).json()
+    assert final["shared_total"] == 23
+    assert [row["student_id"] for row in final["pending_sp"]] == [sid]
+    assert client.get(base + "/candidates", params={"stage": "SP"}, headers=client.A).json()["total"] == 23
+
+
+def test_uploads_can_start_a_batch_or_append_to_the_chosen_batch(client, monkeypatch):
+    upload_pools(client)
+    base = "/api/v1/jobs/N-1"
+    batches_path = base + "/sharing-batches"
+
+    def batches():
+        return client.get(batches_path, headers=client.A).json()
+
+    def save_analysis(analysis, destination):
+        response = client.post(f"/api/v1/analyses/{analysis['id']}/save", json=destination, headers=client.A)
+        assert response.status_code == 200, response.text
+        return response.json()["batch_number"]
+
+    def stage_upload(stage, index, status, destination):
+        path = base + "/stage-upload"
+        body = {"stage": stage, "text": P[index][1], "default_status": status, "batch_destination": destination}
+        before = len(batches()["batches"])
+        response = client.post(path, json=body, headers=client.A)
+        assert response.status_code == 200, response.text
+        preview = response.json()
+        assert preview["ready"] == 1
+        assert len(batches()["batches"]) == before
+        body.update(preview_token=preview["preview_token"], upload_id=preview["upload_id"])
+        saved = client.post(path, json=body, headers=client.A)
+        assert saved.status_code == 200, saved.text
+        assert saved.json()["updated"] == 1
+        return saved.json()["batch_number"], body
+
+    def confirm(batch_number, candidates):
+        return client.post(f"{batches_path}/{batch_number}/confirm", headers=client.A, json={
+            "student_ids": candidates, "shared_on": "2026-11-11",
+        })
+
+    new_profile = ["New candidate", "9876543210", "new@x.com", "http://r/new"]
+    initial_sheet = Book(BOOK.title, [
+        *BOOK.tabs[:3],
+        WS("SP", [*BOOK.tabs[3].rows, new_profile + ["P1"]]),
+        BOOK.tabs[-1],
+    ])
+    monkeypatch.setattr(FakeClient, "open_by_url", lambda self, url: initial_sheet)
+    initial = analyse(client, client.A)
+    assert initial["batch_upload"] == {"ta": 10, "sp": 0}
+    assert save_analysis(initial, {"mode": "new"}) == 1
+    assert not client.db.students.find_one({"mobile": new_profile[1]})
+    upload_sp(client, base, client.A, [p[1] for p in P[:2]], number=1, priority="P2")
+    report = batches()
+    assert report["shared_total"] == 0
+    assert len(report["batches"][0]["members"]) == 10
+    initial_sp = {row["student_id"] for row in report["pending_sp"]}
+    assert len(initial_sp) == 2
+    assert {row["batch_number"] for row in report["pending_sp"]} == {1}
+
+    number, payload = stage_upload("RS", 0, "P1", {"mode": "new"})
+    assert number == 2
+    retry = client.post(base + "/stage-upload", json=payload, headers=client.A)
+    assert retry.status_code == 200, retry.text
+    assert retry.json() == {"updated": 0, "batch_number": 2}
+    assert stage_upload("SC", 2, "Select", {"mode": "append", "number": 2})[0] == 2
+    assert stage_upload("AS", 3, "P1", {"mode": "new"})[0] == 3
+    report = batches()
+    assert [(batch["number"], batch["status"]) for batch in report["batches"]] == [
+        (1, "draft"), (2, "draft"), (3, "draft"),
+    ]
+    member = next(row for row in report["batches"][1]["members"] if "RS" in row["screening"])
+    assert member["student_id"] in initial_sp
+    assert confirm(2, [member["student_id"]]).status_code == 422
+    assert confirm(1, [member["student_id"]]).status_code == 200
+    remaining = batches()["pending_sp"]
+    assert [(row["student_id"], row["batch_number"]) for row in remaining] == [
+        ((initial_sp - {member["student_id"]}).pop(), 1),
+    ]
+    assert confirm(1, [remaining[0]["student_id"]]).status_code == 200
+    assert batches()["shared_total"] == 2
+
+    updated_sheet = Book(BOOK.title, [
+        WS("TA", [HDR + ["Job ID"], *[p + ["N-1"] for p in [*P, new_profile]]]),
+        WS("SP", [HDR + ["Priority"], *[p + ["P1"] for p in [*P[:3], new_profile]]]),
+        BOOK.tabs[-1],
+    ])
+    monkeypatch.setattr(FakeClient, "open_by_url", lambda self, url: updated_sheet)
+    refetch = client.post(base + "/sync", headers=client.A).json()
+    analysis = client.get(f"/api/v1/analyses/{refetch['id']}", headers=client.A).json()
+    assert analysis["batch_upload"] == {"ta": 1, "sp": 0}
+    assert save_analysis(analysis, {"mode": "append", "number": 1}) == 1
+    upload_sp(client, base, client.A, [P[2][1], new_profile[1]], number=1, priority="P1")
+    report = batches()
+    assert len(report["batches"]) == 3
+    assert report["shared_total"] == 2
+    assert {row["batch_number"] for row in report["pending_sp"]} == {1}
+    pending = {row["student_id"] for row in report["pending_sp"]}
+    assert len(pending) == 2 and not (pending & initial_sp)
+    result = confirm(1, sorted(pending))
+    assert result.status_code == 200, result.text
+    assert batches()["shared_total"] == 4
+    assert batches()["pending_sp"] == []
+    assert client.get(base + "/candidates", params={"stage": "SP", "sharing_batch": 1},
+                      headers=client.A).json()["total"] == 4
+
+
+def test_delete_draft_releases_sp_matches_and_preserves_job_stage_results(client):
+    upload_pools(client)
+    editor = make_user(client, "batch-editor@x.com", "editor")
+    viewer = make_user(client, "batch-viewer@x.com", "viewer")
+    base = "/api/v1/jobs/N-1"
+    path = base + "/sharing-batches"
+    analysis = analyse(client, editor)
+    saved = client.post(f"/api/v1/analyses/{analysis['id']}/save", json={"mode": "new"}, headers=editor)
+    assert saved.json()["batch_number"] == 1
+    upload_sp(client, base, editor, [p[1] for p in P[:2]], number=1)
+
+    stage = {"stage": "RS", "default_status": "P1", "text": P[0][1], "batch_number": 1}
+    preview = client.post(base + "/stage-upload", json=stage, headers=editor).json()
+    applied = client.post(base + "/stage-upload", json={**stage, "preview_token": preview["preview_token"]},
+                          headers=editor)
+    assert applied.json()["updated"] == 1
+
+    def report():
+        return client.get(path, headers=viewer).json()
+
+    before = report()
+    assert {row["batch_number"] for row in before["pending_sp"]} == {1}
+    assert client.delete(path + "/1", params={"confirm": True}, headers=viewer).status_code == 403
+    assert client.delete(path + "/1", headers=editor).status_code == 400
+    assert client.delete(path + "/1", params={"confirm": True}, headers=editor).json() == {"deleted": True}
+    after = report()
+    assert after["batches"] == [] and after["shared_total"] == 0
+    assert after["next_batch_number"] == 1
+    assert after["pending_sp"] == [{**row, "batch_number": None} for row in before["pending_sp"]]
+    candidate = client.get(base + "/candidates", params={"stage": "RS"}, headers=viewer).json()
+    assert candidate["total"] == 1 and candidate["items"][0]["stages"]["RS"] == "P1"
+
+    assert client.delete(path + "/1", params={"confirm": True}, headers=editor).status_code == 404
+    replacement = client.post(path, headers=editor).json()
+    assert replacement["number"] == 1 and replacement["id"] != before["batches"][0]["id"]
+    assert client.post(path + "/1/candidates", json={"text": None}, headers=editor).json() == {"added": 2, "matched": 2}
+    confirmed = client.post(path + "/1/confirm", headers=editor, json={
+        "student_ids": [row["student_id"] for row in after["pending_sp"]], "shared_on": "2026-11-11",
+    })
+    assert confirmed.status_code == 200, confirmed.text
+    assert client.delete(path + "/1", params={"confirm": True}, headers=editor).status_code == 422
+    assert report()["shared_total"] == 2
+
+
+def test_reuse_batch_numbers_after_draft_deletion(client):
+    save(client, run("J1", [rec("TA", P[0][1]), rec("SP", P[0][1], label="P1")]))
+    base = "/api/v1/jobs/J1"
+    path = base + "/sharing-batches"
+    params = {"new_batch": True}
+    second = client.post(path, params=params, headers=client.A).json()
+    third = client.post(path, params=params, headers=client.A).json()
+    assert [second["number"], third["number"]] == [2, 3]
+    original = {"stage": "RS", "text": P[0][1], "default_status": "P1", "batch_number": 2}
+    preview = client.post(base + "/stage-upload", json=original, headers=client.A).json()
+    assert preview["ready"] == 1
+
+    delete_second = {"confirm": True, "batch_id": second["id"]}
+    assert client.delete(path + "/2", params=delete_second, headers=client.A).status_code == 200
+    report = client.get(path, headers=client.A).json()
+    assert report["next_batch_number"] == 4
+    assert [batch["number"] for batch in report["batches"]] == [1, 3]
+    assert client.delete(path + "/3", params={"confirm": True, "batch_id": third["id"]}, headers=client.A).status_code == 200
+    client.db.jobs.update_one({"_id": "J1"}, {"$set": {"last_deleted_sharing_batch": 3}})
+    assert client.get(path, headers=client.A).json()["next_batch_number"] == 2
+
+    replacement = client.post(path, params=params, headers=client.A).json()
+    assert replacement["number"] == 2 and replacement["id"] != second["id"]
+    assert client.delete(path + "/2", params=delete_second, headers=client.A).status_code == 404
+    assert client.post(path + "/2/candidates", params={"batch_id": second["id"]},
+                       json={"text": P[0][1]}, headers=client.A).status_code == 404
+    stale_preview = {**original, "preview_token": preview["preview_token"]}
+    assert client.post(base + "/stage-upload", json=stale_preview, headers=client.A).status_code == 409
+    report = client.get(path, headers=client.A).json()
+    assert report["shared_total"] == 1
+    assert report["batches"][1]["members"] == []
+
+
+def test_sp_upload_matches_job_ta_and_keeps_sheet_identity(client, monkeypatch):
+    upload_pools(client)
+    base = "/api/v1/jobs/N-1"
+    batches_path = base + "/sharing-batches"
+    analysis = analyse(client, client.A)
+    assert client.post(f"/api/v1/analyses/{analysis['id']}/save", headers=client.A).status_code == 200
+    save(client, run("J2", [rec("TA", "9000000010", name="Another job")]))
+    rows = ["Mobile Number,Name,Product,Priority", f"{P[0][1]},Ignored,Ignored,P2",
+            f"{P[0][1]},Ignored,Ignored,P2", "9000000010,Another job,Academy,P1", "9000000011,Unknown,Academy,P1"]
+    review, result = upload_sp(client, base, client.A, rows)
+    assert result == {"updated": 1, "batch_number": 1}
+    assert [(item["name"], item["product"], item["outcome"]) for item in review["items"][:2]] == [
+        (P[0][0], "INTENSIVE", "ready"), (P[0][0], "INTENSIVE", "skipped"),
+    ]
+    assert [item["message"] for item in review["items"][2:]] == ["Not in this job's TA list"] * 2
+    assert not client.db.students.find_one({"mobile": "9000000011"})
+
+    def report():
+        return client.get(batches_path, headers=client.A).json()
+
+    assert report()["shared_total"] == 0 and report()["pending_sp"][0]["priority"] == "P2"
+    assert client.get(base + "/candidates", params={"stage": "SP"}, headers=client.A).json()["total"] == 0
+    candidates = [["Sheet name", *P[0][1:]], *P[1:]]
+    sheet = Book(BOOK.title, [
+        WS("TA", [HDR + ["Job ID"], *[row + ["N-1"] for row in candidates]]),
+        *BOOK.tabs[1:],
+    ])
+    monkeypatch.setattr(FakeClient, "open_by_url", lambda self, url: sheet)
+    sync = client.post(base + "/sync", headers=client.A).json()
+    saved = client.post(f"/api/v1/analyses/{sync['id']}/save", headers=client.A)
+    assert saved.status_code == 200, saved.text
+    pending = report()["pending_sp"]
+    assert [(row["name"], row["priority"], row["batch_number"]) for row in pending] == [("Sheet name", "P2", 1)]
+    confirmed = client.post(batches_path + "/1/confirm", headers=client.A, json={
+        "student_ids": [pending[0]["student_id"]], "shared_on": "2026-11-11",
+    })
+    assert confirmed.status_code == 200, confirmed.text
+    assert report()["shared_total"] == 1 and report()["pending_sp"] == []
+    existing, attempt = upload_sp(client, base, client.A, [P[0][1]])
+    assert existing["ready"] == 0 and existing["items"][0]["message"] == "Already shared in Batch 1"
+    assert attempt["updated"] == 0 and len(report()["batches"]) == 1
+
+
+def test_manual_ta_upload_reuses_students_and_survives_sheet_sync(client, monkeypatch):
+    upload_pools(client)
+    base = "/api/v1/jobs/N-1"
+    initial = analyse(client, client.A)
+    assert client.post(f"/api/v1/analyses/{initial['id']}/save", headers=client.A).status_code == 200
+    upload_sp(client, base, client.A, [p[1] for p in P[:2]])
+    batches_path = base + "/sharing-batches"
+    pending = client.get(batches_path, headers=client.A).json()["pending_sp"]
+    assert client.post(batches_path + "/1/confirm", headers=client.A, json={
+        "student_ids": [row["student_id"] for row in pending], "shared_on": "2026-11-11",
+    }).status_code == 200
+    known = ["Known student", "9000000123", "known@x.com", "http://r/known"]
+    fresh = ["New student", "9000000124", "fresh@x.com", "http://r/fresh"]
+    save(client, run("J2", [rec("TA", known[1], name=known[0], product="Academy")]))
+    known_id = client.db.students.find_one({"mobile": known[1]})["_id"]
+    path = base + "/stage-upload"
+    destination = {"mode": "new"}
+
+    invalid = client.post(path, json={"stage": "TA", "text": fresh[1], "batch_destination": destination},
+                          headers=client.A).json()
+    assert invalid["errors"] == 1 and invalid["ready"] == 0
+    payload = {"stage": "TA", "text": f"Mobile Number,Name\n{known[1]},\n{fresh[1]},{fresh[0]}\n{fresh[1]},{fresh[0]}",
+               "batch_destination": destination}
+    preview = client.post(path, json=payload, headers=client.A).json()
+    assert preview["ready"] == 2 and preview["errors"] == 0
+    assert client.db.students.find_one({"mobile": fresh[1]}) is None
+    payload.update(preview_token=preview["preview_token"], upload_id=preview["upload_id"])
+    applied = client.post(path, json=payload, headers=client.A)
+    assert applied.status_code == 200, applied.text
+    assert applied.json() == {"updated": 2, "batch_number": 2}
+    assert client.post(path, json=payload, headers=client.A).json() == {"updated": 0, "batch_number": 2}
+    assert client.db.students.find_one({"mobile": known[1]})["_id"] == known_id
+    fresh_id = client.db.students.find_one({"mobile": fresh[1]})["_id"]
+
+    def stages():
+        return client.get(base, headers=client.A).json()["latest_stats"]["stages"]
+
+    def upload(stage, text, **kwargs):
+        body = {"stage": stage, "text": text, "batch_destination": {"mode": "append", "number": 2}, **kwargs}
+        review = client.post(path, json=body, headers=client.A).json()
+        assert review["ready"] == 1
+        applied = client.post(path, json={**body, "preview_token": review["preview_token"]}, headers=client.A)
+        assert applied.json() == {"updated": 1, "batch_number": 2}
+
+    assert stages()["TA"]["unique"] == 12 and stages()["SP"]["unique"] == 2
+    upload("TA", P[2][1])
+    upload("RS", fresh_id, default_status="P1")
+    assert stages()["TA"]["unique"] == 12 and stages()["RS"]["unique"] == 1
+    batches = client.get(base + "/sharing-batches", headers=client.A).json()["batches"]
+    assert batches[1]["considered"] == {"new": 2, "existing": 1}
+
+    unchanged = client.post(base + "/sync", headers=client.A).json()
+    assert client.get(f"/api/v1/analyses/{unchanged['id']}", headers=client.A).json()["status"] == "unchanged"
+    refreshed = Book(BOOK.title, [WS("TA", [*BOOK.tabs[0].rows, fresh + ["N-1"]]), *BOOK.tabs[1:]])
+    monkeypatch.setattr(FakeClient, "open_by_url", lambda self, url: refreshed)
+    sync = client.post(base + "/sync", headers=client.A).json()
+    review = client.get(f"/api/v1/analyses/{sync['id']}", headers=client.A).json()
+    assert review["batch_upload"] == {"ta": 0, "sp": 0}
+    saved = client.post(f"/api/v1/analyses/{sync['id']}/save", headers=client.A)
+    assert saved.status_code == 200, saved.text
+    assert stages()["TA"]["unique"] == 12 and stages()["RS"]["unique"] == 1
+    assert client.db.applications.find_one({"_id": f"N-1:{known_id}"})["stages"]["TA"] == "Applied"
+    assert client.db.students.count_documents({"mobile": fresh[1]}) == 1
 
 
 def test_analysis_permission_error_is_friendly(client):

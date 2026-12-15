@@ -5,6 +5,7 @@ from ..analysis import runner
 from ..analysis.sheets import service_account_email
 from ..auth import editor, viewer
 from ..db import get_db
+from ..schemas import BatchDestination
 from ..service import IdentityClash, RunMismatch, SaveBusy
 
 router = APIRouter(prefix="/api/v1/analyses", tags=["analyses"])
@@ -61,9 +62,9 @@ def sync(aid: str, tasks: BackgroundTasks, user=Depends(editor)):
 
 
 @router.post("/{aid}/save")
-def save(aid: str, user=Depends(editor)):
+def save(aid: str, body: BatchDestination | None = None, user=Depends(editor)):
     try:
-        return runner.save_analysis(get_db(), aid, user)
+        return runner.save_analysis(get_db(), aid, user, body)
     except LookupError as exc:
         raise HTTPException(404, str(exc))
     except ValueError as exc:

@@ -1,4 +1,4 @@
-"""Read TA, SP and product information from a job's internal Google Sheet.
+"""Read TA and candidate details from a job's internal Google Sheet.
 
 TA is required. Any tab with a Product column and an identity column can supply product values.
 All stats are on UNIQUE candidates.
@@ -176,11 +176,11 @@ def load_workbook(book, progress=lambda msg: None) -> dict:
             else:
                 product_sources.append(entry)
 
-        if code:
+        if code == "TA":
             std = standardise(df, ws.title)
             identity = std["Mobile"].map(core.norm_mobile).notna() | std["Email"].map(core.norm_email).notna() \
                 | std["User ID"].map(core.norm_text).notna()
-            if code == "TA" and det.get("resume"):
+            if det.get("resume"):
                 identity &= ~std["Resume"].map(core._is_junk)
             std = std[identity]
             if std.empty:
@@ -189,13 +189,13 @@ def load_workbook(book, progress=lambda msg: None) -> dict:
                 continue
             frames[code].append(std)
             used[code].append(f"{ws.title} ({len(std):,} rows)")
-        elif det.get("product") and has_identity:
+        elif code == "SP" or (det.get("product") and has_identity):
             pass
         elif is_product_tab(ws.title):
             skipped.append(f"{ws.title} (looks like a product tab, but needs a 'Product' column and a "
                            f"mobile / email / user id column; columns seen: {list(df.columns)[:15]})")
         else:
-            skipped.append(f"{ws.title} (not a TA, SP, or product tab)")
+            skipped.append(f"{ws.title} (not a TA or product tab)")
 
     missing = [c for c in REQUIRED_STAGES if not frames[c]]
     if missing:
@@ -349,9 +349,6 @@ def analyse(book, pools: dict, job_id: str, progress=lambda msg: None) -> dict:
 
     sheet_jobs = sorted({str(x).strip() for x in wb["stages"]["TA"]["Job ID"] if str(x).strip()})
     warnings = []
-    missing = [c for c in SHEET_STAGES if not wb["used"][c]]
-    if missing:
-        warnings.append(f"No tab found for {', '.join(missing)}, so every {'/'.join(missing)} number is 0.")
     if sheet_jobs and job_id.strip() not in sheet_jobs:
         warnings.append(f"The TA tab lists Job ID(s) {', '.join(sheet_jobs[:5])}, which don't match "
                         f"the Job ID you entered.")
@@ -368,7 +365,7 @@ def analyse(book, pools: dict, job_id: str, progress=lambda msg: None) -> dict:
                         "will be blank. Name the column 'Name', 'Student Name' or 'Candidate Name'.")
     preview = {
         "sheet_title": wb["sheet_title"],
-        "sheet_stages": list(SHEET_STAGES),
+        "sheet_stages": ["TA"],
         "stages": stages,
         "priority_tables": {c: priority_table(unique[c], c) for c in STAGE_LABELS},
         "product_tables": {c: [{"category": r["Product category"], "candidates": int(r["Candidates"]),

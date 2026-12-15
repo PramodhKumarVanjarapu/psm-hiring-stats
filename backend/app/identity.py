@@ -354,9 +354,21 @@ def move_applications(db, loser: str, survivor: str, now) -> None:
             overrides = {**app.get("manual_stages", {}), **existing.get("manual_stages", {})}
             stages.update(overrides)
             notes = dict.fromkeys(note for note in (existing.get("remarks"), app.get("remarks")) if note)
+            ta = [item for item in (existing, app) if item.get("stages", {}).get("TA") or "ta_generation" in item]
+            first_ta = min(ta, key=lambda item: item.get("ta_generation", 0)) if ta else None
+            batches = [item for item in (existing, app) if item.get("sharing_batch")]
+            first_share = min(batches, key=lambda item: item["sharing_batch"]) if batches else None
+            pending = existing if existing.get("manual_sp") else app
+            if first_share:
+                stages["SP"] = first_share["stages"]["SP"]
             db.applications.update_one({"_id": target_id}, {"$set": {
                 "stages": stages, "manual_stages": overrides,
                 **({"remarks": "\n\n".join(notes)} if notes else {}),
+                **({"ta_generation": first_ta.get("ta_generation", 0),
+                    "ta_first_seen_at": first_ta.get("ta_first_seen_at") or first_ta.get("run_at")} if first_ta else {}),
+                **({"sharing_batch": first_share["sharing_batch"]} if first_share else {}),
+                **({"manual_sp": pending["manual_sp"], "proposed_sharing_batch": pending.get("proposed_sharing_batch")}
+                   if pending.get("manual_sp") and not first_share else {}),
                 "furthest_stage": furthest_stage(stages), "updated_at": now}})
         else:
             db.applications.insert_one({**app, "_id": target_id, "student_id": survivor, "updated_at": now})

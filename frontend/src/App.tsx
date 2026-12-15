@@ -12,6 +12,7 @@ import { JobsPage } from "./pages/Jobs";
 import { LoginPage } from "./pages/Login";
 import { NewAnalysisPage } from "./pages/NewAnalysis";
 import { OverviewPage } from "./pages/Overview";
+import { ResumeShortlistingPage } from "./pages/ResumeShortlisting";
 import { SettingsPage } from "./pages/Settings";
 import { StudentPage } from "./pages/Student";
 import { StudentsPage } from "./pages/Students";
@@ -28,6 +29,8 @@ export function App() {
         <Route path="analyses/:id" element={<NewAnalysisPage />} />
         <Route path="jobs" element={<JobsPage />} />
         <Route path="jobs/:jobId" element={<JobPage />} />
+        <Route path="resume-shortlisting" element={<ResumeShortlistingPage />} />
+        <Route path="resume-shortlisting/:id" element={<ResumeShortlistingPage />} />
         <Route path="companies" element={<CompaniesPage />} />
         <Route path="companies/:name" element={<CompanyPage />} />
         <Route path="students" element={<StudentsPage />} />

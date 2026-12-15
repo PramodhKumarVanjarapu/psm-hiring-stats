@@ -9,6 +9,8 @@ import { BucketFunnelTable, PriorityTables, StageSummaryTable, countsOf, missing
 import { Button, Dialog, ErrorNote, Field, Input, Loading, Note, PageHeader, Section, Select, Table, Tabs, Td, Th } from "../components/ui";
 import { num, pct } from "../format";
 import { STAGES, STAGE_NAMES, type Analysis, type SaveResult, type Stage } from "../types";
+import { BatchPicker } from "./BatchPicker";
+import { batchDestination } from "./sharingData";
 
 function CopyEmail({ email }: { email: string }) {
   const [done, setDone] = useState(false);
@@ -36,7 +38,7 @@ function StartForm() {
 
   return (
     <>
-      <PageHeader title="New analysis" sub="Import TA, SP, and products from the sheet. Bulk upload RS, SC, and AS on the Job page." />
+      <PageHeader title="New analysis" sub="Import TA and candidate details from the sheet. Upload RS, SC, AS, and SP on the Job page." />
       <form onSubmit={submit} className="grid max-w-3xl gap-4 sm:grid-cols-2">
         <Field label="Job ID"><Input required value={f.job_id} onChange={set("job_id")} placeholder="e.g. NUB-0425" /></Field>
         <Field label="Internal sheet link" className="sm:col-span-2" hint={setup.data?.service_account_email
@@ -65,6 +67,7 @@ function SaveSummary({ r, synced }: { r: SaveResult; synced: boolean }) {
           {synced && ` ${num(r.applications_added)} ${r.applications_added === 1 ? "profile" : "profiles"} added to this job.`}
           {" "}Applications: {num(r.applications)}{r.applications_removed ? ` (${num(r.applications_removed)} removed from the earlier run)` : ""}.
           {" "}Identity conflicts: {num(r.identity_conflicts)}.{r.master_sheet === "appended" ? " Master sheet updated." : ""}
+          {r.batch_number && ` Upload added to Batch ${r.batch_number}.`}
         </>
       ) : "This run was already saved. Nothing was duplicated."}
     </Note>
@@ -76,16 +79,21 @@ function Preview({ a }: { a: Analysis }) {
   const qc = useQueryClient();
   const [tab, setTab] = useState<"summary" | "priority" | "buckets" | "products" | "checks">("summary");
   const [prodStage, setProdStage] = useState<Stage>("TA");
+  const [destination, setDestination] = useState("");
+  const batchUpload = a.batch_upload;
+  const needsBatch = !!(batchUpload?.ta || batchUpload?.sp);
   const [reviewOpen, setReviewOpen] = useState(() => !!a.sync_source && a.status === "done");
   const save = useMutation({
-    mutationFn: () => api<SaveResult>(`/api/v1/analyses/${a.id}/save`, { method: "POST" }),
+    mutationFn: () => api<SaveResult>(`/api/v1/analyses/${a.id}/save`, {
+      method: "POST", body: needsBatch ? batchDestination(destination) : undefined,
+    }),
     onSuccess: () => { setReviewOpen(false); void qc.invalidateQueries(); },
   });
   const p = a.preview!;
   const sheetStages = p.sheet_stages ?? STAGES;
   const result = save.data || a.save_result;
   const saved = a.status === "saved" || !!save.data;
-  const awaitingApproval = a.status === "done" && !!a.sync_source && !saved;
+  const awaitingApproval = a.status === "done" && (!!a.sync_source || needsBatch) && !saved;
   const changes = a.sync_changes;
   const closeReview = () => { if (!save.isPending) setReviewOpen(false); };
 
@@ -123,10 +131,18 @@ function Preview({ a }: { a: Analysis }) {
                 {changes.report_changed && <li>The sheet report has changed.</li>}
               </ul>
             ) : <p>The refreshed sheet is ready to add to the database.</p>}
+            {needsBatch && batchUpload && (
+              <>
+                <p className="text-sm text-muted">{num(batchUpload.ta)} new TA{batchUpload.sp > 0 && ` · ${num(batchUpload.sp)} new SP`}</p>
+                <BatchPicker jobId={a.job_id} value={destination} disabled={save.isPending}
+                  onChange={(value) => { setDestination(value); save.reset(); }} />
+              </>
+            )}
             {save.error && <ErrorNote error={save.error} />}
             <div className="flex justify-end gap-2">
               <Button type="button" onClick={closeReview} disabled={save.isPending}>Review details</Button>
-              <Button type="button" variant="primary" disabled={save.isPending} onClick={() => save.mutate()}>
+              <Button type="button" variant="primary" disabled={save.isPending || (needsBatch && !destination)}
+                onClick={() => save.mutate()}>
                 {save.isPending ? "Adding…" : "Add to database"}
               </Button>
             </div>

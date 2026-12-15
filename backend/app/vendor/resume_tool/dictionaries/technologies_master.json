@@ -1,0 +1,838 @@
+{
+  "version": 4,
+  "categories": {
+    "Programming Languages": [
+      "Python",
+      "Java",
+      "JavaScript",
+      "TypeScript",
+      "C",
+      "C++",
+      "C#",
+      "PHP",
+      "Go",
+      "Rust",
+      "Ruby",
+      "Kotlin",
+      "Swift",
+      "R",
+      "Scala",
+      "Perl",
+      "Dart",
+      "Julia",
+      "MATLAB",
+      "Objective-C",
+      "Groovy",
+      "Lua",
+      "Haskell",
+      "Elixir",
+      "Erlang",
+      "Clojure",
+      "F#",
+      "Bash",
+      "PowerShell",
+      "PL/SQL",
+      "T-SQL",
+      "VBA",
+      "Visual Basic",
+      "Solidity",
+      "COBOL",
+      "Fortran",
+      "CoffeeScript",
+      "ABAP"
+    ],
+    "Frontend": [
+      "HTML",
+      "CSS",
+      "React",
+      "React Native",
+      "Angular",
+      "Vue.js",
+      "Next.js",
+      "Bootstrap",
+      "Tailwind CSS",
+      "jQuery",
+      "Redux",
+      "Sass",
+      "Svelte",
+      "Ember.js",
+      "Gatsby",
+      "Nuxt.js",
+      "Material UI",
+      "Ant Design",
+      "Chakra UI",
+      "Styled Components",
+      "Alpine.js",
+      "HTMX",
+      "Storybook",
+      "Three.js",
+      "D3.js",
+      "Chart.js",
+      "Electron",
+      "AJAX",
+      "RxJS",
+      "MobX",
+      "Zustand",
+      "Bulma",
+      "React Router",
+      "Framer Motion",
+      "React Slick",
+      "React Icons",
+      "React Query",
+      "Axios",
+      "Flexbox"
+    ],
+    "Mobile": [
+      "Android",
+      "iOS",
+      "Flutter",
+      "Xamarin",
+      "Ionic",
+      "SwiftUI",
+      "Jetpack Compose",
+      "Cordova"
+    ],
+    "Backend": [
+      "Node.js",
+      "Express.js",
+      "Django",
+      "Flask",
+      "FastAPI",
+      "Spring",
+      "Spring Boot",
+      "ASP.NET",
+      "Laravel",
+      "Spring Data",
+      "Spring Security",
+      "Spring Cloud",
+      "Hibernate",
+      "JPA",
+      "MyBatis",
+      "Struts",
+      "JSP",
+      "Servlets",
+      "JDBC",
+      "Thymeleaf",
+      "Tomcat",
+      "JBoss",
+      "WebLogic",
+      ".NET",
+      "Blazor",
+      "Entity Framework",
+      "NestJS",
+      "Koa.js",
+      "Fastify",
+      "Symfony",
+      "CodeIgniter",
+      "CakePHP",
+      "Yii",
+      "Sinatra",
+      "Gin",
+      "Quarkus",
+      "Micronaut",
+      "GraphQL",
+      "gRPC",
+      "Socket.IO",
+      "WebSocket",
+      "JWT",
+      "OAuth",
+      "Keycloak",
+      "Auth0",
+      "SQLAlchemy",
+      "Sequelize",
+      "Mongoose",
+      "Prisma",
+      "TypeORM",
+      "Celery",
+      "Gunicorn",
+      "Pydantic",
+      "Jinja",
+      "Deno",
+      "Lombok",
+      "Django REST Framework",
+      "REST API",
+      "API Integration",
+      "JSON",
+      "Microservices",
+      "WebRTC",
+      "MERN Stack",
+      "MEAN Stack",
+      "Spring AI",
+      "Eureka",
+      "OpenFeign",
+      "Resilience4j",
+      "Flyway",
+      "Liquibase",
+      "Razorpay",
+      "Zod",
+      "tRPC"
+    ],
+    "Databases": [
+      "MySQL",
+      "PostgreSQL",
+      "MongoDB",
+      "Oracle",
+      "SQL Server",
+      "Redis",
+      "Cassandra",
+      "Firebase",
+      "SQL",
+      "SQLite",
+      "MariaDB",
+      "DynamoDB",
+      "Elasticsearch",
+      "Neo4j",
+      "Couchbase",
+      "CouchDB",
+      "Snowflake",
+      "BigQuery",
+      "Redshift",
+      "HBase",
+      "InfluxDB",
+      "Memcached",
+      "Cosmos DB",
+      "Supabase",
+      "Amazon RDS",
+      "DB2",
+      "Teradata",
+      "Solr"
+    ],
+    "Cloud": [
+      "AWS",
+      "Azure",
+      "Google Cloud",
+      "DigitalOcean",
+      "EC2",
+      "Amazon S3",
+      "CloudFormation",
+      "CloudWatch",
+      "Heroku",
+      "Vercel",
+      "Netlify",
+      "Cloudflare",
+      "IBM Cloud",
+      "Alibaba Cloud",
+      "OpenShift",
+      "Linode",
+      "AWS Lambda",
+      "API Gateway",
+      "Amazon Cognito",
+      "Amazon SNS",
+      "CloudFront",
+      "AWS IAM",
+      "Amazon ECS",
+      "Amazon ECR",
+      "AWS Fargate",
+      "Elastic Beanstalk",
+      "Render",
+      "Cloudinary"
+    ],
+    "DevOps": [
+      "Docker",
+      "Kubernetes",
+      "Jenkins",
+      "GitHub Actions",
+      "Terraform",
+      "Ansible",
+      "Helm",
+      "Puppet",
+      "Chef",
+      "GitLab CI",
+      "CircleCI",
+      "Travis CI",
+      "Argo CD",
+      "Azure DevOps",
+      "TeamCity",
+      "Vagrant",
+      "Packer",
+      "Istio",
+      "Nginx",
+      "Prometheus",
+      "Grafana",
+      "Nagios",
+      "Datadog",
+      "Splunk",
+      "ELK Stack",
+      "Kibana",
+      "Logstash",
+      "SonarQube",
+      "CI/CD",
+      "PM2",
+      "Zipkin",
+      "Loki"
+    ],
+    "Messaging": [
+      "Apache Kafka",
+      "RabbitMQ",
+      "ActiveMQ",
+      "Amazon SQS",
+      "BullMQ"
+    ],
+    "Data Science": [
+      "NumPy",
+      "Pandas",
+      "Matplotlib",
+      "Scikit-learn",
+      "TensorFlow",
+      "PyTorch",
+      "SciPy",
+      "Keras",
+      "OpenCV",
+      "NLTK",
+      "spaCy",
+      "XGBoost",
+      "LightGBM",
+      "Seaborn",
+      "Plotly",
+      "Jupyter",
+      "Streamlit",
+      "MLflow",
+      "Statsmodels",
+      "Dask",
+      "SPSS",
+      "BeautifulSoup",
+      "Scrapy"
+    ],
+    "GenAI": [
+      "OpenAI API",
+      "ChatGPT",
+      "GPT",
+      "Gemini",
+      "Claude",
+      "Llama",
+      "Mistral",
+      "DeepSeek",
+      "Qwen",
+      "BERT",
+      "Transformers",
+      "Hugging Face",
+      "Sentence Transformers",
+      "Word2Vec",
+      "Gensim",
+      "Stable Diffusion",
+      "DALL-E",
+      "Midjourney",
+      "LangChain",
+      "LangGraph",
+      "LangSmith",
+      "LlamaIndex",
+      "Haystack",
+      "Semantic Kernel",
+      "DSPy",
+      "AutoGen",
+      "CrewAI",
+      "Gradio",
+      "Ollama",
+      "vLLM",
+      "PEFT",
+      "LoRA",
+      "FAISS",
+      "Pinecone",
+      "ChromaDB",
+      "Weaviate",
+      "Milvus",
+      "Qdrant",
+      "pgvector",
+      "SageMaker",
+      "Vertex AI",
+      "Azure OpenAI",
+      "Amazon Bedrock",
+      "Model Context Protocol",
+      "RAG",
+      "LLM",
+      "Generative AI",
+      "Embeddings",
+      "Prompt Engineering",
+      "Fine-tuning",
+      "Vector Database",
+      "AI Agents",
+      "AI Automation",
+      "Multi-Agent Systems",
+      "LLMOps",
+      "GitHub Copilot",
+      "Cursor",
+      "Codex",
+      "Groq",
+      "n8n",
+      "Whisper",
+      "Deepgram",
+      "ElevenLabs"
+    ],
+    "Data & Analytics": [
+      "Hadoop",
+      "Apache Spark",
+      "Apache Hive",
+      "Apache Airflow",
+      "Apache Flink",
+      "Databricks",
+      "dbt",
+      "Power BI",
+      "Tableau",
+      "Looker",
+      "Microsoft Excel",
+      "Data Visualization",
+      "Web Scraping"
+    ],
+    "Tools": [
+      "Git",
+      "GitHub",
+      "GitLab",
+      "Jira",
+      "Postman",
+      "Figma",
+      "Bitbucket",
+      "SVN",
+      "Confluence",
+      "Slack",
+      "Trello",
+      "Asana",
+      "Swagger",
+      "VS Code",
+      "Visual Studio",
+      "IntelliJ IDEA",
+      "PyCharm",
+      "Android Studio",
+      "Xcode",
+      "Eclipse",
+      "NetBeans",
+      "Adobe XD",
+      "Photoshop",
+      "Canva",
+      "Insomnia",
+      "Tabnine"
+    ],
+    "Build Tools": [
+      "Maven",
+      "Gradle",
+      "npm",
+      "Yarn",
+      "pnpm",
+      "Webpack",
+      "Vite",
+      "Babel",
+      "Gulp",
+      "Grunt",
+      "CMake"
+    ],
+    "Testing": [
+      "Selenium",
+      "PyTest",
+      "JUnit",
+      "Jest",
+      "Cypress",
+      "TestNG",
+      "Mockito",
+      "Mocha",
+      "Jasmine",
+      "Chai",
+      "Cucumber",
+      "Appium",
+      "Playwright",
+      "Puppeteer",
+      "Robot Framework",
+      "JMeter",
+      "SoapUI",
+      "Vitest",
+      "Protractor",
+      "WebdriverIO",
+      "LoadRunner",
+      "Gatling",
+      "React Testing Library",
+      "Manual Testing",
+      "Automation Testing",
+      "API Testing",
+      "STLC",
+      "Regression Testing",
+      "Smoke Testing",
+      "Sanity Testing",
+      "Functional Testing",
+      "Integration Testing",
+      "End-to-End Testing",
+      "UI Testing",
+      "Database Testing",
+      "Exploratory Testing",
+      "System Testing",
+      "Software Testing",
+      "Quality Assurance",
+      "REST Assured",
+      "BDD",
+      "Page Object Model",
+      "Performance Testing",
+      "Load Testing",
+      "Security Testing",
+      "Unit Testing",
+      "Black Box Testing",
+      "White Box Testing",
+      "UAT",
+      "Mobile Testing",
+      "Cross Browser Testing",
+      "Test Case Design",
+      "Test Planning",
+      "Defect Tracking",
+      "Bugzilla",
+      "TestRail",
+      "Zephyr",
+      "Katalon"
+    ],
+    "Security": [
+      "Wireshark",
+      "Nmap",
+      "Burp Suite",
+      "Metasploit",
+      "Kali Linux",
+      "Cybersecurity",
+      "Network Security",
+      "Information Security",
+      "Ethical Hacking",
+      "Penetration Testing",
+      "Vulnerability Assessment",
+      "Cryptography",
+      "Firewall",
+      "SIEM",
+      "OWASP"
+    ],
+    "Operating Systems": [
+      "Linux",
+      "Ubuntu",
+      "macOS",
+      "Unix",
+      "CentOS",
+      "Debian",
+      "Red Hat",
+      "Operating Systems",
+      "Linux Administration"
+    ],
+    "Platforms & CMS": [
+      "WordPress",
+      "Shopify",
+      "Magento",
+      "Drupal",
+      "Joomla",
+      "WooCommerce",
+      "Salesforce",
+      "SAP",
+      "ServiceNow",
+      "Odoo",
+      "Strapi",
+      "Contentful"
+    ],
+    "Game & Graphics": [
+      "Unity",
+      "Unreal Engine",
+      "OpenGL",
+      "Godot"
+    ],
+    "AI & ML": [
+      "Machine Learning",
+      "Deep Learning",
+      "Computer Vision",
+      "Image Processing",
+      "NLP",
+      "MLOps",
+      "Speech-to-Text",
+      "Text-to-Speech"
+    ],
+    "Networking": [
+      "Computer Networking",
+      "TCP/IP",
+      "DNS",
+      "DHCP",
+      "Routing",
+      "Switching",
+      "Subnetting",
+      "Network Monitoring"
+    ],
+    "IT Support & Operations": [
+      "Troubleshooting",
+      "Production Monitoring",
+      "Ticketing Tools"
+    ],
+    "Software Engineering": [
+      "SDLC",
+      "Agile",
+      "Scrum",
+      "OOP",
+      "DBMS",
+      "Data Structures and Algorithms",
+      "System Design"
+    ]
+  },
+  "ambiguous_surfaces": [
+    "C",
+    "R",
+    "Go",
+    "Swift",
+    "Spring",
+    "Ruby",
+    "Rust",
+    "Oracle",
+    "Node",
+    "Express",
+    "Spark",
+    "Unity",
+    "Ember",
+    "Hive",
+    "Chef",
+    "Puppet",
+    "Eclipse",
+    "Excel",
+    "Mocha",
+    "Jasmine",
+    "Chai",
+    "Cucumber",
+    "Maven",
+    "Yarn",
+    "Ionic",
+    "Gin",
+    "SAP",
+    "Electron",
+    "Julia",
+    "Groovy",
+    "Bash",
+    "Slack",
+    "S3",
+    "Helm",
+    "Packer",
+    "Looker",
+    "Swagger",
+    "Cordova",
+    "Sinatra",
+    "Snowflake",
+    "Playwright",
+    "Grunt",
+    "dbt",
+    "Gemini",
+    "Claude",
+    "Mistral",
+    "BERT",
+    "Transformers",
+    "LoRA",
+    "MCP",
+    "Haystack",
+    "Bedrock",
+    "RAG",
+    "ML",
+    "ANN",
+    "CNN",
+    "REST",
+    "Cursor",
+    "Codex",
+    "Routing",
+    "Switching",
+    "Troubleshooting",
+    "Lambda",
+    "Render",
+    "Whisper",
+    "Agile",
+    "Scrum",
+    "Chroma",
+    "Copilot",
+    "SNS",
+    "IAM",
+    "ECS",
+    "ECR",
+    "MEAN",
+    "Loki",
+    "Zod",
+    "Regression",
+    "Smoke",
+    "Sanity",
+    "Functional"
+  ],
+  "implies": {
+    "REST Assured": ["API Testing", "Automation Testing"],
+    "Katalon": ["Automation Testing"],
+    "Network Security": ["Cybersecurity", "Computer Networking"],
+    "Information Security": ["Cybersecurity"],
+    "Ethical Hacking": ["Cybersecurity"],
+    "Penetration Testing": ["Cybersecurity"],
+    "Vulnerability Assessment": ["Cybersecurity"],
+    "Burp Suite": ["Cybersecurity"],
+    "Metasploit": ["Cybersecurity"],
+    "Nmap": ["Cybersecurity"],
+    "Kali Linux": ["Cybersecurity"],
+    "SIEM": ["Cybersecurity"],
+    "OWASP": ["Cybersecurity"],
+    "TCP/IP": ["Computer Networking"],
+    "DHCP": ["Computer Networking"],
+    "Subnetting": ["Computer Networking"],
+    "TensorFlow": [
+      "Deep Learning"
+    ],
+    "PyTorch": [
+      "Deep Learning"
+    ],
+    "Keras": [
+      "Deep Learning"
+    ],
+    "Deep Learning": [
+      "Machine Learning"
+    ],
+    "Scikit-learn": [
+      "Machine Learning"
+    ],
+    "XGBoost": [
+      "Machine Learning"
+    ],
+    "LightGBM": [
+      "Machine Learning"
+    ],
+    "OpenCV": [
+      "Computer Vision"
+    ],
+    "spaCy": [
+      "NLP"
+    ],
+    "NLTK": [
+      "NLP"
+    ],
+    "MLflow": [
+      "MLOps"
+    ],
+    "LangSmith": [
+      "LLMOps"
+    ],
+    "LangChain": [
+      "LLM"
+    ],
+    "LlamaIndex": [
+      "LLM"
+    ],
+    "Ollama": [
+      "LLM"
+    ],
+    "OpenAI API": [
+      "LLM"
+    ],
+    "RAG": [
+      "LLM"
+    ],
+    "LLM": [
+      "Generative AI"
+    ],
+    "LangGraph": [
+      "AI Agents"
+    ],
+    "CrewAI": [
+      "Multi-Agent Systems"
+    ],
+    "AutoGen": [
+      "Multi-Agent Systems"
+    ],
+    "Multi-Agent Systems": [
+      "AI Agents"
+    ],
+    "FAISS": [
+      "Vector Database"
+    ],
+    "Pinecone": [
+      "Vector Database"
+    ],
+    "ChromaDB": [
+      "Vector Database"
+    ],
+    "Weaviate": [
+      "Vector Database"
+    ],
+    "Milvus": [
+      "Vector Database"
+    ],
+    "Qdrant": [
+      "Vector Database"
+    ],
+    "pgvector": [
+      "Vector Database"
+    ],
+    "Power BI": [
+      "Data Visualization"
+    ],
+    "Tableau": [
+      "Data Visualization"
+    ],
+    "Looker": [
+      "Data Visualization"
+    ],
+    "Matplotlib": [
+      "Data Visualization"
+    ],
+    "Seaborn": [
+      "Data Visualization"
+    ],
+    "Plotly": [
+      "Data Visualization"
+    ],
+    "BeautifulSoup": [
+      "Web Scraping"
+    ],
+    "Scrapy": [
+      "Web Scraping"
+    ],
+    "Cypress": [
+      "Automation Testing"
+    ],
+    "Appium": [
+      "Automation Testing"
+    ],
+    "WebdriverIO": [
+      "Automation Testing"
+    ],
+    "Robot Framework": [
+      "Automation Testing"
+    ],
+    "SoapUI": [
+      "API Testing"
+    ],
+    "Django REST Framework": [
+      "Django",
+      "REST API"
+    ],
+    "Linux Administration": [
+      "Linux"
+    ],
+    "ServiceNow": [
+      "Ticketing Tools"
+    ],
+    "React Router": [
+      "React"
+    ],
+    "React Slick": [
+      "React"
+    ],
+    "React Icons": [
+      "React"
+    ],
+    "React Query": [
+      "React"
+    ],
+    "MERN Stack": [
+      "MongoDB",
+      "Express.js",
+      "React",
+      "Node.js"
+    ],
+    "MEAN Stack": [
+      "MongoDB",
+      "Express.js",
+      "Angular",
+      "Node.js"
+    ],
+    "n8n": [
+      "AI Automation"
+    ],
+    "Groq": [
+      "LLM"
+    ],
+    "Spring AI": [
+      "LLM"
+    ],
+    "Whisper": [
+      "Speech-to-Text"
+    ],
+    "Deepgram": [
+      "Speech-to-Text"
+    ],
+    "ElevenLabs": [
+      "Text-to-Speech"
+    ]
+  }
+}

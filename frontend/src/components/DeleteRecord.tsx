@@ -10,15 +10,16 @@ interface DeleteRecordProps {
   pendingLabel?: string;
   confirmation?: string;
   revision?: number;
+  batchId?: string;
   onClose: () => void;
   onDeleted: () => void;
 }
 
-export function DeleteConfirmation({ path, label, description, confirmation, revision, onClose, onDeleted, pendingLabel = "Deleting…" }: DeleteRecordProps) {
+export function DeleteConfirmation({ path, label, description, confirmation, revision, batchId, onClose, onDeleted, pendingLabel = "Deleting…" }: DeleteRecordProps) {
   const client = useQueryClient();
   const [typed, setTyped] = useState("");
   const deletion = useMutation({
-    mutationFn: () => api(path, { method: "DELETE", query: { confirm: true, revision } }),
+    mutationFn: () => api(path, { method: "DELETE", query: { confirm: true, revision, batch_id: batchId } }),
     onSuccess: () => {
       client.removeQueries({ type: "inactive" });
       onDeleted();

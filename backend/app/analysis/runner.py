@@ -16,7 +16,7 @@ from bson import Binary
 
 from ..config import settings
 from ..normalize import as_utc, job_key, now_utc
-from ..schemas import RunIn
+from ..schemas import BatchDestination, RunIn
 from ..service import save_run, sync_changes
 from . import engine
 from .pools import load_pools
@@ -94,17 +94,17 @@ def run_analysis(db, aid: str, book_opener=None) -> None:
         result = engine.analyse(book, pools, doc["job_id"], progress=lambda m: _set(db, aid, message=m))
         preview = result["preview"]
         data = {key: result[key] for key in ("stages", "candidates", "summary_row")}
-        changes = None
-        if doc.get("sync_source"):
-            _set(db, aid, message="Checking for new profiles and changes")
-            changes = sync_changes(db, _run_from_data({**doc, "preview": preview}, data))
-            if not any(changes.values()):
-                _set(db, aid, status="unchanged", message="No new profiles or changes found.",
-                     preview=preview, sync_changes=changes)
-                return
+        _set(db, aid, message="Checking for new profiles and changes")
+        found = sync_changes(db, _run_from_data({**doc, "preview": preview}, data), ta_only=True)
+        counts = {"ta": found["new_ta"], "sp": found["new_sp"]}
+        changes = found if doc.get("sync_source") else None
+        if changes is not None and not any(changes.values()):
+            _set(db, aid, status="unchanged", message="No new profiles or changes found.",
+                 preview=preview, sync_changes=changes, batch_upload=counts)
+            return
         packed = Binary(gzip.compress(json.dumps(data).encode()))
         _set(db, aid, status="done", message="Review changes before adding to the database" if changes else "Ready to save",
-             preview=preview, data=packed, sync_changes=changes)
+             preview=preview, data=packed, sync_changes=changes, batch_upload=counts)
     except Exception as exc:
         log.warning("analysis %s failed: %s\n%s", aid, exc, traceback.format_exc())
         _set(db, aid, status="failed", message=_friendly(exc))
@@ -126,10 +126,10 @@ def public(doc: dict) -> dict:
             "message": doc.get("message"), "created_by": doc.get("created_by"),
             "created_at": doc.get("created_at"), "updated_at": doc.get("updated_at"),
             "preview": doc.get("preview"), "save_result": doc.get("save_result"), "sync_source": doc.get("sync_source"),
-            "sync_changes": doc.get("sync_changes")}
+            "sync_changes": doc.get("sync_changes"), "batch_upload": doc.get("batch_upload")}
 
 
-def save_analysis(db, aid: str, user: dict) -> dict:
+def save_analysis(db, aid: str, user: dict, destination: BatchDestination | None = None) -> dict:
     doc = db.analyses.find_one({"_id": aid})
     if not doc:
         raise LookupError("Analysis not found.")
@@ -138,7 +138,7 @@ def save_analysis(db, aid: str, user: dict) -> dict:
                 "warnings": ["This analysis was already saved, so nothing was written again."]}
     if doc["status"] != "done" or not doc.get("data"):
         raise ValueError("This analysis is not ready to save.")
-    return _save_analysis(db, doc, user)
+    return _save_analysis(db, doc, user, destination)
 
 
 def _run_from_data(doc: dict, data: dict) -> RunIn:
@@ -150,12 +150,14 @@ def _run_from_data(doc: dict, data: dict) -> RunIn:
                  candidates=data["candidates"])
 
 
-def _save_analysis(db, doc: dict, user: dict) -> dict:
+def _save_analysis(db, doc: dict, user: dict, destination: BatchDestination | None) -> dict:
     aid = doc["_id"]
     is_sync = bool(doc.get("sync_source"))
     data = json.loads(gzip.decompress(bytes(doc["data"])))
     run = _run_from_data(doc, data)
-    result = save_run(db, run, analysis_id=aid, keep_missing_applications=is_sync)
+    result = save_run(db, run, analysis_id=aid, keep_missing_applications=is_sync,
+                      batch_destination=destination, user=user,
+                      ta_only=(doc.get("preview") or {}).get("sheet_stages") == ["TA"])
 
     if settings.master_sheet_url and not is_sync and result.get("status") == "saved":
         try:

@@ -1,10 +1,10 @@
 """Request bodies."""
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from .normalize import STAGES
 
@@ -94,8 +94,39 @@ class JobRemarksEdit(BaseModel):
     previous: str
 
 
+class BatchDestination(BaseModel):
+    mode: Literal["new", "append"]
+    number: int | None = Field(default=None, ge=1)
+    batch_id: str | None = Field(default=None, min_length=1, max_length=150)
+
+    @model_validator(mode="after")
+    def validate_number(self):
+        if (self.mode == "append") != (self.number is not None):
+            raise ValueError("Choose an existing batch to append to.")
+        if self.mode == "new" and self.batch_id is not None:
+            raise ValueError("A new batch does not take an existing batch ID.")
+        return self
+
+
 class StageUpload(BaseModel):
-    stage: Literal["RS", "SC", "AS"]
+    stage: Literal["TA", "RS", "SC", "AS", "SP"]
     text: str = Field(min_length=1, max_length=1_000_000)
     default_status: str | None = Field(default=None, max_length=24)
     preview_token: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+    batch_number: int | None = Field(default=None, ge=1)
+    batch_destination: BatchDestination | None = None
+    upload_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
+
+
+class SharingCandidatesIn(BaseModel):
+    text: str | None = Field(default=None, min_length=1, max_length=1_000_000)
+
+
+class SharingReuseIn(BaseModel):
+    student_id: str = Field(min_length=1, max_length=128)
+
+
+class SharingConfirmation(BaseModel):
+    student_ids: list[str] = Field(min_length=1, max_length=5000)
+    shared_on: date
+    remarks: str = Field(default="", max_length=2000)

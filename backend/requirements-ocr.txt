@@ -1,0 +1,4 @@
+# Optional scanned-PDF OCR, as supported by the upstream resume tool.
+-r requirements.txt
+rapidocr>=3.10
+onnxruntime>=1.20

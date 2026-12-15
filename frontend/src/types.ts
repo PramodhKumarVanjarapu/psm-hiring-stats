@@ -95,6 +95,7 @@ export interface SaveResult {
   applications?: number;
   applications_added?: number;
   applications_removed?: number;
+  batch_number?: number;
   identity_conflicts?: number;
   master_sheet?: string;
   warnings?: string[];
@@ -146,6 +147,7 @@ export interface Analysis {
   save_result?: SaveResult | null;
   sync_source?: AnalysisSyncSource | null;
   sync_changes?: AnalysisSyncChanges | null;
+  batch_upload?: { ta: number; sp: number } | null;
 }
 
 export type StageValues = Record<Stage, string | null>;
@@ -157,6 +159,7 @@ export interface Candidate {
   emails: string[];
   user_ids: string[];
   stages: StageValues;
+  sharing_batch?: number | null;
   furthest_stage?: Stage | null;
   category?: Category | null;
   product?: string | null;

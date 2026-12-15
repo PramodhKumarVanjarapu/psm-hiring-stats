@@ -43,6 +43,7 @@ def ensure_indexes(db) -> None:
     db.applications.create_index("student_id")
     db.applications.create_index([("job_key", ASCENDING), ("furthest_stage", ASCENDING)])
     db.applications.create_index([("job_key", ASCENDING), ("run_id", ASCENDING)])
+    db.sharing_batches.create_index([("job_key", ASCENDING), ("number", ASCENDING)], unique=True)
 
     # job_stats: _id is the run_id, so the same run can never be stored twice.
     db.job_stats.create_index([("job_key", ASCENDING), ("run_at", DESCENDING)])
@@ -69,3 +70,8 @@ def ensure_indexes(db) -> None:
     db.interview_applications.create_index("student_id")
     db.interview_applications.create_index("final_outcome")
     db.interview_applications.create_index("attempts.scheduled_date")
+
+    db.resume_shortlists.create_index([("created_at", DESCENDING)])
+    db.resume_shortlists.create_index([("job_key", ASCENDING), ("created_at", DESCENDING)])
+    db.resume_shortlist_results.create_index([("shortlist_id", ASCENDING), ("rank", ASCENDING)])
+    db.resume_extractions.create_index("expires_at", expireAfterSeconds=0)

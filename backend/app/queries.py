@@ -109,6 +109,11 @@ def delete_job(db, job_id: str) -> dict | None:
             "saved_analyses_deleted": db.analyses.delete_many({"_id": {"$in": run_ids}}).deleted_count,
             "runs_deleted": db.job_stats.delete_many({"job_key": jkey}).deleted_count,
             "applications_deleted": db.applications.delete_many({"job_key": jkey}).deleted_count,
+            "sharing_batches_deleted": db.sharing_batches.delete_many({"job_key": jkey}).deleted_count,
+              "resume_shortlist_results_deleted": db.resume_shortlist_results.delete_many({
+                  "shortlist_id": {"$in": db.resume_shortlists.distinct("_id", {"job_key": jkey})},
+              }).deleted_count,
+              "resume_shortlists_deleted": db.resume_shortlists.delete_many({"job_key": jkey}).deleted_count,
             "interview_applications_deleted": db.interview_applications.delete_many(tracker_match).deleted_count,
             "drive_deleted": db.interview_drives.delete_one({"_id": jkey}).deleted_count,
             "job_deleted": db.jobs.delete_one({"_id": jkey}).deleted_count,
@@ -118,7 +123,7 @@ def delete_job(db, job_id: str) -> dict | None:
 # ---- candidates of a job -------------------------------------------------- #
 def job_candidates(db, job_id: str, stage: str | None = None, label: str | None = None,
                    category: str | None = None, bucket: str | None = None, furthest: str | None = None,
-                   limit: int = 100, skip: int = 0, q: str | None = None) -> dict:
+                   limit: int = 100, skip: int = 0, q: str | None = None, sharing_batch: int | None = None) -> dict:
     match: dict = {"job_key": job_key(job_id)}
     if stage:
         match[f"stages.{stage}"] = {"$ne": None} if not label else label
@@ -128,6 +133,11 @@ def job_candidates(db, job_id: str, stage: str | None = None, label: str | None 
         match["bucket_at_run"] = bucket.upper()
     if furthest:
         match["furthest_stage"] = furthest
+    if sharing_batch is not None:
+        if sharing_batch == 1:
+            match["$or"] = [{"sharing_batch": 1}, {"sharing_batch": None, "stages.SP": {"$ne": None}}]
+        else:
+            match["sharing_batch"] = sharing_batch
     if q and q.strip():
         found = list_students(db, q, None, None, None, limit=5000, skip=0)["items"]
         match["student_id"] = {"$in": [f["student_id"] for f in found]}
@@ -141,6 +151,7 @@ def job_candidates(db, job_id: str, stage: str | None = None, label: str | None 
             "student_id": a["student_id"], "name": s.get("name"), "mobile": s.get("mobile"),
             "emails": s.get("emails", []), "user_ids": s.get("user_ids", []),
             "stages": a.get("stages", {}), "furthest_stage": a.get("furthest_stage"),
+            "sharing_batch": a.get("sharing_batch") or (1 if a.get("stages", {}).get("SP") else None),
             "category": a.get("category_at_run"), "product": a.get("product_at_run"),
             "bucket": a.get("bucket_at_run"), "tr_cleared": a.get("tr_cleared_at_run"),
         })
@@ -404,10 +415,10 @@ def candidates_csv(db, job_id: str, **filters) -> str:
     buf = io.StringIO()
     w = csv.writer(buf)
     w.writerow(["Name", "Mobile", "Emails", "User IDs", "Category", "Product", "Bucket", "TR cleared",
-                *STAGES, "Furthest stage"])
+                *STAGES, "Furthest stage", "Sharing batch"])
     for c in data["items"]:
         w.writerow([c["name"] or "", c["mobile"] or "", "; ".join(c["emails"]), "; ".join(c["user_ids"]),
                     c["category"] or "", c["product"] or "", c["bucket"] or "",
                     "Yes" if c["tr_cleared"] else "No",
-                    *[c["stages"].get(s) or "" for s in STAGES], c["furthest_stage"] or ""])
+                    *[c["stages"].get(s) or "" for s in STAGES], c["furthest_stage"] or "", c["sharing_batch"] or ""])
     return buf.getvalue()

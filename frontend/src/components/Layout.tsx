@@ -30,6 +30,7 @@ export function Layout() {
     { to: "/", label: "Overview", end: true },
     ...(can("editor") ? [{ to: "/analyses/new", label: "New analysis" }] : []),
     { to: "/jobs", label: "Jobs" },
+    { to: "/resume-shortlisting", label: "Resume shortlisting" },
     { to: "/companies", label: "Companies" },
     { to: "/students", label: "Students" },
     { to: "/interviews", label: "Interview tracker" },

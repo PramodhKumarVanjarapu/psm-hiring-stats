@@ -12,6 +12,8 @@ import { date, num } from "../format";
 import { TRACKER_PATH } from "../interviews/types";
 import { STAGES, STAGE_LABELS, type Candidate, type Job, type Paged, type RunStats } from "../types";
 import { StageUploadDialog } from "./StageUploadDialog";
+import { SharingBatches } from "./SharingBatches";
+import { useSharingBatches } from "./sharingData";
 
 const LIMIT = 50;
 
@@ -59,10 +61,11 @@ function ShortlistingRemarks({ job }: { job: Job }) {
 
 function Candidates({ jobId }: { jobId: string }) {
   const { can } = useAuth();
-  const [f, setF] = useState({ label: "", category: "", bucket: "", q: "" });
+  const [f, setF] = useState({ label: "", category: "", bucket: "", sharing_batch: "", q: "" });
   const [skip, setSkip] = useState(0);
   const [err, setErr] = useState<unknown>(null);
   const [uploadOpen, setUploadOpen] = useState(false);
+  const batches = useSharingBatches(jobId);
   const set = (k: keyof typeof f) => (e: { target: { value: string } }) => {
     setF({ ...f, [k]: e.target.value });
     setSkip(0);
@@ -76,7 +79,7 @@ function Candidates({ jobId }: { jobId: string }) {
 
   return (
     <>
-      <div className="mb-4 grid gap-3 sm:grid-cols-3 lg:grid-cols-5">
+      <div className="mb-4 grid gap-3 sm:grid-cols-3 lg:grid-cols-6">
         <Input className="sm:col-span-3 lg:col-span-2" type="search" placeholder="Name, mobile, email…" value={f.q} onChange={set("q")} aria-label="Search candidates" />
         <Select value={f.label} onChange={set("label")} aria-label="SP priority">
           <option value="">Any SP priority</option>
@@ -87,6 +90,12 @@ function Candidates({ jobId }: { jobId: string }) {
         </Select>
         <Select value={f.bucket} onChange={set("bucket")} aria-label="Bucket">
           <option value="">Any bucket</option>{["A", "B", "C", "D"].map((b) => <option key={b} value={b}>Bucket {b}</option>)}
+        </Select>
+        <Select value={f.sharing_batch} onChange={set("sharing_batch")} aria-label="Sharing batch">
+          <option value="">Any batch</option>
+          {batches.data?.batches.filter((batch) => batch.status === "confirmed").map((batch) => (
+            <option key={batch.number} value={batch.number}>Batch {batch.number}</option>
+          ))}
         </Select>
       </div>
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
@@ -101,7 +110,7 @@ function Candidates({ jobId }: { jobId: string }) {
         <Empty title="No SP profiles match these filters" />
       ) : (
         <>
-          <Table head={["Name", "Mobile", "Product", "Bucket", "TR", ...STAGES]}>
+          <Table head={["Name", "Mobile", "Product", "Bucket", "TR", ...STAGES, "Batch"]}>
             {q.data.items.map((c) => (
               <tr key={c.student_id}>
                 <Td><Link className="font-medium text-primary hover:underline" to={`/students/${c.student_id}`}>{c.name || "Unnamed"}</Link></Td>
@@ -113,13 +122,15 @@ function Candidates({ jobId }: { jobId: string }) {
                   <Td key={s}>{s === "TA" ? (c.stages.TA ? <span className="text-muted">Yes</span> : <span className="text-faint">–</span>)
                     : <LabelChip label={c.stages[s]} />}</Td>
                 ))}
+                <Td>{c.sharing_batch ? `Batch ${c.sharing_batch}` : "—"}</Td>
               </tr>
             ))}
           </Table>
           <Pager total={q.data.total} skip={skip} limit={LIMIT} onChange={setSkip} />
         </>
       )}
-      {uploadOpen && <StageUploadDialog jobId={jobId} onClose={() => setUploadOpen(false)} />}
+      {uploadOpen && <StageUploadDialog jobId={jobId}
+        onClose={() => setUploadOpen(false)} />}
     </>
   );
 }
@@ -165,7 +176,7 @@ export function JobPage() {
   const { jobId = "" } = useParams();
   const { can } = useAuth();
   const navigate = useNavigate();
-  const [tab, setTab] = useState<"candidates" | "summary" | "priority" | "buckets" | "remarks" | "history">("candidates");
+  const [tab, setTab] = useState<"candidates" | "sharing" | "summary" | "priority" | "buckets" | "remarks" | "history">("candidates");
   const [dialog, setDialog] = useState<"" | "edit" | "delete">("");
   const q = useQuery({ queryKey: ["job", jobId], queryFn: () => api<Job>(`/api/v1/jobs/${encodeURIComponent(jobId)}`) });
   if (q.isLoading) return <Loading />;
@@ -183,6 +194,7 @@ export function JobPage() {
           {st && <span className="ml-2 text-faint">Last run {date(st.run_at, true)}</span>}
         </>}
         actions={<>
+          {can("editor") && <Link to={`/resume-shortlisting?job=${encodeURIComponent(job.job_id)}`}><Button>Shortlist resumes</Button></Link>}
           <Link to={TRACKER_PATH + "/drives/" + encodeURIComponent(job.job_key)}
             className="inline-flex items-center rounded-md border border-line bg-surface px-3.5 py-2 text-sm font-medium hover:bg-sunken">Interview tracker</Link>
           {job.sheet_url && <a href={job.sheet_url} target="_blank" rel="noreferrer"><Button>Open sheet</Button></a>}
@@ -195,11 +207,12 @@ export function JobPage() {
       {st && <Section title="Funnel"><FunnelStrip counts={countsOf(st.stages)} missing={missingOf(st.stages)} /></Section>}
 
       <Tabs value={tab} onChange={setTab} items={[
-        { id: "candidates", label: "SP profiles" }, { id: "summary", label: "Stage summary" },
+        { id: "candidates", label: "SP profiles" }, { id: "sharing", label: "Sharing batches" }, { id: "summary", label: "Stage summary" },
         { id: "priority", label: "Priority / status" }, { id: "buckets", label: "Buckets A–D" },
         { id: "remarks", label: "Shortlisting remarks" }, { id: "history", label: `History (${job.run_count})` },
       ]} />
       {tab === "candidates" && <Candidates jobId={job.job_id} />}
+      {tab === "sharing" && <SharingBatches key={job.job_key} jobId={job.job_id} />}
       {tab === "summary" && st && <StageSummaryTable stages={st.stages} />}
       {tab === "priority" && st && <PriorityTables stages={st.stages} />}
       {tab === "buckets" && st && <BucketFunnelTable stages={st.stages} />}
